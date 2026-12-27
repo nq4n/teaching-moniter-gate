@@ -1,12 +1,6 @@
-<!DOCTYPE html>
-{% import 'macros.html' as ui %}
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>تسجيل الطلبة — المنارة</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr-shell.css') }}">
+{% extends 'base.html' %}
+{% block title %}تسجيل الطلبة{% endblock %}
+{% block head %}
 <style>
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:10px}
 .scard{border:1px solid #E6E8EE;border-radius:12px;padding:12px 13px;background:#fff;position:relative}
@@ -22,20 +16,14 @@
 .search input{height:36px;font-size:13px;padding-inline-start:34px}
 .search svg{position:absolute;inset-inline-start:11px;top:9px;width:17px;height:17px;color:#8A93A3;stroke-width:2}
 </style>
-</head>
-<body>
-{{ ui.loader() }}
-<div class="app">
-  {{ ui.sidenav('students', username, school) }}
-  <div class="main">
-    <header class="top">
-      <div><div class="crumb">ارفع كشف الشعبة بأرقام الطلبة — أو الصق الأسماء وتُولَّد الأرقام تلقائيًا</div><h1>تسجيل الطلبة</h1></div>
-      <div class="spacer"></div>
-      <span class="toast" id="toast"></span>
-    </header>
-
-    <div class="body">
-      <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
+{% endblock %}
+{% block crumb %}ارفع كشف الشعبة بأرقام الطلبة — أو الصق الأسماء وتُولَّد الأرقام تلقائيًا{% endblock %}
+{% block heading %}تسجيل الطلبة{% endblock %}
+{% block actions %}
+<span class="toast" id="toast"></span>
+{% endblock %}
+{% block body %}
+<div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
         <div style="font-weight:600;font-size:16px;margin-bottom:6px">لا توجد صفوف بعد</div>
         <p class="muted" style="margin-bottom:18px">هيّئ صفوفك وشُعبك أولًا، ثم عُد لتسجيل الطلبة.</p>
         <a class="btn" style="display:inline-flex" href="{{ url_for('setup_page') }}">إعداد الصفوف</a>
@@ -105,10 +93,8 @@
           لرفع أسئلة أي أداة قياس ثم تشغيل الاختبار للشعبة في الوقت الذي تحدّده.
         </div>
       </div>
-    </div>
-  </div>
-</div>
-
+{% endblock %}
+{% block scripts %}
 <script>
 const el=id=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
@@ -281,5 +267,4 @@ async function init(){
 window.__mnrManualLoader=true;
 init().finally(()=>window.__mnrHideLoader&&window.__mnrHideLoader());
 </script>
-</body>
-</html>
+{% endblock %}

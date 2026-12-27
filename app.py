@@ -470,53 +470,62 @@ def index():
     return redirect(url_for("login"))
 
 
+# Every page renders through templates/base.html, which needs the same three
+# values each time. `page()` supplies them so a route can never forget one and
+# so `active` always matches a key in the nav table in macros.html.
+def page(template, active, **extra):
+    return render_template(
+        template, active=active,
+        username=current_user.username, school=current_user.school, **extra)
+
+
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    return render_template("dashboard.html", username=current_user.username,
-                           school=current_user.school)
+    return page("dashboard.html", "dashboard")
 
 
 @app.route("/setup")
 @login_required
 def setup_page():
-    return render_template("setup.html", username=current_user.username,
-                           school=current_user.school)
+    return page("setup.html", "setup")
 
 
 @app.route("/entry")
 @login_required
 def entry():
-    return render_template("entry.html", username=current_user.username,
-                           school=current_user.school)
+    """Kept as a redirect: marks are recorded on the roster page now."""
+    return redirect(url_for("grading_page"))
+
+
+@app.route("/progress")
+@login_required
+def progress_page():
+    return page("progress.html", "progress")
 
 
 @app.route("/lessons")
 @login_required
 def lessons_page():
-    return render_template("lessons.html", username=current_user.username,
-                           school=current_user.school)
+    return page("lessons.html", "lessons")
 
 
 @app.route("/exams")
 @login_required
 def exams_page():
-    return render_template("exams.html", username=current_user.username,
-                           school=current_user.school)
+    return page("exams.html", "exams")
 
 
 @app.route("/students")
 @login_required
 def students_page():
-    return render_template("students.html", username=current_user.username,
-                           school=current_user.school)
+    return page("students.html", "students")
 
 
 @app.route("/grading")
 @login_required
 def grading_page():
-    return render_template("grading.html", username=current_user.username,
-                           school=current_user.school)
+    return page("grading.html", "grading")
 
 
 # ─────────────────────────────────────────────────────────────

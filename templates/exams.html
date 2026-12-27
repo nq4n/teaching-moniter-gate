@@ -1,12 +1,6 @@
-<!DOCTYPE html>
-{% import 'macros.html' as ui %}
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>الاختبارات الإلكترونية — المنارة</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr-shell.css') }}">
+{% extends 'base.html' %}
+{% block title %}الاختبارات الإلكترونية{% endblock %}
+{% block head %}
 <style>
 .qrow{border:1px solid #E6E8EE;border-radius:12px;padding:13px 15px;background:#fff}
 .qrow .qt{font-weight:600;font-size:14px;line-height:1.7}
@@ -34,20 +28,14 @@
 .pk.done{opacity:.5}
 @media(max-width:620px){.grid2{grid-template-columns:1fr}}
 </style>
-</head>
-<body>
-{{ ui.loader() }}
-<div class="app">
-  {{ ui.sidenav('exams', username, school) }}
-  <div class="main">
-    <header class="top">
-      <div><div class="crumb">أضِف أسئلة لأي أداة قياس، ثم شغّل الاختبار للشعبة في الوقت المحدّد</div><h1>الاختبارات الإلكترونية</h1></div>
-      <div class="spacer"></div>
-      <span class="toast" id="toast"></span>
-    </header>
-
-    <div class="body">
-      <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
+{% endblock %}
+{% block crumb %}أضِف أسئلة لأي أداة قياس، ثم شغّل الاختبار للشعبة في الوقت المحدّد{% endblock %}
+{% block heading %}الاختبارات الإلكترونية{% endblock %}
+{% block actions %}
+<span class="toast" id="toast"></span>
+{% endblock %}
+{% block body %}
+<div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
         <div style="font-weight:600;font-size:16px;margin-bottom:6px">لا توجد صفوف بعد</div>
         <p class="muted" style="margin-bottom:18px">هيّئ صفوفك وشُعبك، وسجّل الطلبة، ثم عُد لهنا.</p>
         <a class="btn" style="display:inline-flex" href="{{ url_for('setup_page') }}">إعداد الصفوف</a>
@@ -177,12 +165,9 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
-</div>
-
 <div class="modal" id="rev"><div class="sheet" id="revBody"></div></div>
-
+{% endblock %}
+{% block scripts %}
 <script>
 const el=id=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
@@ -529,5 +514,4 @@ async function init(){
 window.__mnrManualLoader=true;
 init().finally(()=>window.__mnrHideLoader&&window.__mnrHideLoader());
 </script>
-</body>
-</html>
+{% endblock %}
