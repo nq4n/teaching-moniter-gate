@@ -1634,6 +1634,231 @@ def analytics():
 
 
 # ─────────────────────────────────────────────────────────────
+# تقدّم الطلبة — the full measurement, per student
+#
+# Every grade's tools carry their official mark in `max_score`, and those marks
+# are meant to sum to 100 for the term. So a student's standing is not an
+# average of percentages — it is the marks they have banked out of 100, plus
+# how they are doing on what has been measured so far. The two differ early in
+# the term, when most tools have not been applied yet, and conflating them is
+# how a teacher ends up thinking a class is failing in week 3.
+# ─────────────────────────────────────────────────────────────
+
+def _section_or_404(sid):
+    sec = Section.query.get_or_404(sid)
+    if not _owns_section(sec):
+        return None
+    return sec
+
+
+def _student_record(st, tools, entries_by_tool, user):
+    """One student's marks across every tool of their grade."""
+    marks, earned, out_of, pcts, missing = [], 0.0, 0.0, [], []
+    for t in tools:
+        e = entries_by_tool.get(t.id, {}).get(st.id)
+        applied = tool_date(user, t)
+        if e is None:
+            # Only count it as missing once the tool has actually been applied.
+            if applied and applied <= date.today():
+                missing.append(t.name)
+            marks.append({"tool_id": t.id, "tool": t.name, "kind": t.kind,
+                          "max_score": t.max_score, "date": iso(applied),
+                          "score": None, "percentage": None, "band": None})
+            continue
+        earned += e.score or 0
+        out_of += e.max_score or 0
+        pcts.append(e.percentage)
+        marks.append({"tool_id": t.id, "tool": t.name, "kind": t.kind,
+                      "max_score": t.max_score, "date": iso(applied),
+                      "score": round(e.score, 2), "percentage": round(e.percentage, 1),
+                      "band": band_of(e.percentage), "source": e.source or "teacher"})
+
+    full_total = sum(t.max_score or 0 for t in tools)
+    so_far = round((earned / out_of) * 100, 1) if out_of else None
+    return {
+        "id": st.id, "sid": st.sid, "name": st.name, "seat_no": st.seat_no,
+        "active": bool(st.active),
+        "marks": marks,
+        "marked": len(pcts),
+        "tools_total": len(tools),
+        # banked: marks earned against the whole term's 100
+        "earned": round(earned, 2),
+        "full_total": round(full_total, 2),
+        # standing: how they are doing on what has been measured
+        "out_of": round(out_of, 2),
+        "percent": so_far,
+        "band": band_of(so_far) if so_far is not None else None,
+        "missing": missing,
+    }
+
+
+@app.route("/api/sections/<int:sid>/progress")
+@login_required
+def section_progress(sid):
+    """Every student in a section, every tool, and where each one stands."""
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+
+    entries_by_tool = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries_by_tool.setdefault(e.tool_id, {})[e.student_id] = e
+
+    students = [_student_record(st, tools, entries_by_tool, current_user)
+                for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id))]
+
+    graded = [x for x in students if x["percent"] is not None]
+    average = round(statistics.mean([x["percent"] for x in graded]), 1) if graded else None
+
+    dist = []
+    for name, floor, color in BANDS:
+        n = len([x for x in graded if x["band"] == name])
+        dist.append({"name": name, "count": n, "color": color,
+                     "pct": round(n / len(graded) * 100, 1) if graded else 0})
+
+    # Who the teacher should look at first: below the pass mark, or with marks
+    # missing for tools that have already been applied.
+    attention = sorted(
+        [x for x in students if (x["percent"] is not None and x["percent"] < 55) or x["missing"]],
+        key=lambda x: (x["percent"] if x["percent"] is not None else 999, -len(x["missing"])))
+
+    return jsonify({
+        "section": {"id": sec.id, "name": sec.name},
+        "grade": {"id": grade.id, "name": grade.name, "level": grade.level},
+        "tools": [{"id": t.id, "name": t.name, "kind": t.kind,
+                   "max_score": t.max_score, "date": iso(tool_date(current_user, t)),
+                   "applied": bool(t.applied_date),
+                   "marked": len(entries_by_tool.get(t.id, {}))} for t in tools],
+        "students": students,
+        "class": {
+            "average": average,
+            "graded": len(graded),
+            "total": len(students),
+            "distribution": dist,
+            "full_total": round(sum(t.max_score or 0 for t in tools), 2),
+        },
+        "attention": attention[:12],
+    })
+
+
+@app.route("/api/sections/<int:sid>/progress.xlsx")
+@login_required
+def progress_export(sid):
+    """The whole section as one sheet: a column per tool, the total, the band.
+
+    This is the shape a teacher is asked for at the end of the term, so it is
+    laid out to be handed in rather than re-typed.
+    """
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    entries = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries.setdefault(e.tool_id, {})[e.student_id] = e
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "التقدّم"
+    ws.sheet_view.rightToLeft = True
+    hdr = Font(bold=True, color="FFFFFF", size=11)
+    fill = PatternFill("solid", fgColor="2D5BFF")
+    tot_fill = PatternFill("solid", fgColor="0F9488")
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin = Border(*[Side(style="thin", color="D8DCE6")] * 4)
+
+    ws.cell(row=1, column=1, value=f"{grade.name} — {sec.name}").font = Font(bold=True, size=13)
+    ws.cell(row=2, column=1, value=f"أُصدر في {date.today().isoformat()}").font = Font(size=9, color="7A8396")
+
+    head = ["م", "معرّف الطالب", "الاسم"] + [t.name for t in tools] + \
+           ["المجموع", "من", "النسبة", "المستوى"]
+    widths = [6, 14, 30] + [15] * len(tools) + [10, 8, 10, 14]
+    for j, (title, w) in enumerate(zip(head, widths), start=1):
+        c = ws.cell(row=4, column=j, value=title)
+        c.font, c.fill, c.alignment, c.border = hdr, (tot_fill if j > 3 + len(tools) else fill), center, thin
+        ws.column_dimensions[c.column_letter].width = w
+    # the official mark of each tool, under its name
+    for j, t in enumerate(tools, start=4):
+        c = ws.cell(row=5, column=j, value=f"من {t.max_score:g}")
+        c.font, c.alignment, c.border = Font(size=9, color="7A8396"), center, thin
+    ws.cell(row=5, column=1).border = thin
+    ws.cell(row=5, column=2).border = thin
+    ws.cell(row=5, column=3).border = thin
+
+    full_total = sum(t.max_score or 0 for t in tools)
+    row = 6
+    for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id)):
+        ws.cell(row=row, column=1, value=st.seat_no).alignment = center
+        c = ws.cell(row=row, column=2, value=st.sid or "")
+        c.alignment, c.font = center, Font(name="Consolas")
+        ws.cell(row=row, column=3, value=st.name)
+        earned, out_of, pcts = 0.0, 0.0, []
+        for j, t in enumerate(tools, start=4):
+            e = entries.get(t.id, {}).get(st.id)
+            c = ws.cell(row=row, column=j, value=(round(e.score, 2) if e else None))
+            c.alignment, c.border = center, thin
+            if e:
+                earned += e.score or 0
+                out_of += e.max_score or 0
+                pcts.append(e.percentage)
+        pct = round(statistics.mean(pcts), 1) if pcts else None
+        base = 4 + len(tools)
+        for off, val in enumerate([round(earned, 2) if pcts else None,
+                                   full_total,
+                                   (round(earned / out_of * 100, 1) if out_of else None),
+                                   (band_of(pct) if pct is not None else "")]):
+            c = ws.cell(row=row, column=base + off, value=val)
+            c.alignment, c.border = center, thin
+            if off == 0:
+                c.font = Font(bold=True)
+        for col in (1, 2, 3):
+            ws.cell(row=row, column=col).border = thin
+        row += 1
+
+    ws.freeze_panes = "D6"
+    return _xlsx_response(wb, f"progress_{grade.name}_{sec.name}.xlsx")
+
+
+@app.route("/api/students/<int:stid>/record")
+@login_required
+def student_record(stid):
+    """One student's whole term: every tool, the running total, the trend."""
+    st = db.session.get(Student, stid)
+    if st is None:
+        return jsonify({"error": "غير موجود"}), 404
+    if not _owns_section(st.section):
+        return jsonify({"error": "غير مصرّح"}), 403
+    grade = st.section.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    entries_by_tool = {}
+    for e in ScoreEntry.query.filter_by(section_id=st.section_id, student_id=st.id).all():
+        entries_by_tool.setdefault(e.tool_id, {})[st.id] = e
+
+    rec = _student_record(st, tools, entries_by_tool, current_user)
+
+    # The class average per tool, so a mark can be read against the room.
+    peers = {}
+    for e in ScoreEntry.query.filter_by(section_id=st.section_id).all():
+        if e.student_id:
+            peers.setdefault(e.tool_id, []).append(e.percentage)
+    for m in rec["marks"]:
+        vals = peers.get(m["tool_id"]) or []
+        m["class_average"] = round(statistics.mean(vals), 1) if vals else None
+
+    rec["section"] = {"id": st.section.id, "name": st.section.name}
+    rec["grade"] = {"id": grade.id, "name": grade.name}
+    return jsonify(rec)
+
+
+# ─────────────────────────────────────────────────────────────
 # Error handlers
 # ─────────────────────────────────────────────────────────────
 # الاختبارات الإلكترونية — students, questions, runs, attempts
