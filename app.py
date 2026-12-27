@@ -19,6 +19,7 @@ from flask_login import (
     login_required, current_user,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, date, timedelta, timezone
 import hashlib
 import io
@@ -325,6 +326,30 @@ BANDS = [
     ("قيد التطوّر", 55, "#7A5AF8"),
     ("مبتدئ", 0, "#D9822B"),
 ]
+
+
+def r(value, places=1):
+    """Round half away from zero, in exact decimal — 49.75 → 49.8."""
+    if value is None:
+        return None
+    return float(Decimal(str(value)).quantize(
+        Decimal("1." + "0" * places) if places else Decimal("1"),
+        rounding=ROUND_HALF_UP))
+
+
+def pct_of(earned, out_of, places=1):
+    """earned/out_of as a percentage, computed in decimal, not float.
+
+    19.9/40 is exactly 49.75%, but in binary floating point it comes out
+    49.74999999999999 and rounds DOWN to 49.7. Postgres, Excel and the
+    ministry's sheets all use exact decimal and say 49.8. On a mark sitting on
+    a band boundary that one-step difference changes the student's level, and
+    a bot reading the database would contradict the website. So the division
+    happens in Decimal and every reader agrees.
+    """
+    if not out_of:
+        return None
+    return r(Decimal(str(r(earned, 2))) / Decimal(str(out_of)) * 100, places)
 
 
 def band_of(pct):
@@ -1701,11 +1726,11 @@ def _student_record(st, tools, entries_by_tool, user):
         pcts.append(e.percentage)
         marks.append({"tool_id": t.id, "tool": t.name, "kind": t.kind,
                       "max_score": t.max_score, "date": iso(applied),
-                      "score": round(e.score, 2), "percentage": round(e.percentage, 1),
+                      "score": r(e.score, 2), "percentage": r(e.percentage, 1),
                       "band": band_of(e.percentage), "source": e.source or "teacher"})
 
     full_total = sum(t.max_score or 0 for t in tools)
-    so_far = round((earned / out_of) * 100, 1) if out_of else None
+    so_far = pct_of(earned, out_of)
     return {
         "id": st.id, "sid": st.sid, "name": st.name, "seat_no": st.seat_no,
         "active": bool(st.active),
