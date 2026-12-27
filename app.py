@@ -1597,6 +1597,73 @@ def analytics():
     })
 
 
+@app.route("/api/todo")
+@login_required
+def todo():
+    """What this teacher should do next, in plain sentences.
+
+    A dashboard of averages tells a teacher how things went. It does not tell
+    them what to do on a Tuesday morning. This does: which section is missing
+    which marks, which lesson is past due, who is falling behind.
+    """
+    today = date.today()
+    items = []
+    grades = _grades_for_user()
+
+    if not grades:
+        return jsonify({"items": [{
+            "kind": "setup", "title": "هيّئ صفوفك وشُعبك",
+            "detail": "اختر الصفوف التي تدرّسها وعدد شُعبها، وتُنشأ أدوات القياس والدروس تلقائيًا.",
+            "action": "ابدأ الإعداد", "href": url_for("setup_page")}], "done": False})
+
+    for g in grades:
+        for sec in g.sections:
+            roster = len(sec.students)
+            if roster == 0:
+                items.append({
+                    "kind": "students",
+                    "title": f"سجّل طلبة {g.name} — {sec.name}",
+                    "detail": "لا يمكن رصد درجة لطالب غير مسجّل.",
+                    "action": "تسجيل الطلبة", "href": url_for("students_page"),
+                    "weight": 0})
+                continue
+            marked = {}
+            for e in ScoreEntry.query.filter_by(section_id=sec.id).all():
+                if e.student_id:
+                    marked.setdefault(e.tool_id, set()).add(e.student_id)
+            for t in g.tools:
+                applied = tool_date(current_user, t)
+                if not applied or applied > today:
+                    continue
+                have = len(marked.get(t.id, ()))
+                if have >= roster:
+                    continue
+                items.append({
+                    "kind": "marks",
+                    "title": f"{g.name} — {sec.name}: {t.name}",
+                    "detail": (f"رُصدت {have} من {roster} درجة."
+                               if have else f"لم تُرصد أي درجة من {roster}."),
+                    "action": "ارصد الآن", "href": url_for("grading_page"),
+                    "weight": (roster - have) / roster,
+                    "since": iso(applied)})
+
+    # Lessons whose week has passed and that are still not marked taught.
+    for g in grades:
+        late = [l for l in g.lessons
+                if l.status == "planned" and l.week
+                and week_start(current_user, l.week) and week_start(current_user, l.week) < today]
+        if late:
+            items.append({
+                "kind": "lessons",
+                "title": f"{g.name}: {len(late)} درسًا لم يُعلَّم كمُنفَّذ",
+                "detail": "مضى أسبوعها المقرّر — علّمها إن نُفّذت، أو أجّلها.",
+                "action": "تتبّع الدروس", "href": url_for("lessons_page"),
+                "weight": 0.3})
+
+    items.sort(key=lambda x: -x.get("weight", 0))
+    return jsonify({"items": items[:8], "total": len(items), "done": not items})
+
+
 # ─────────────────────────────────────────────────────────────
 # تقدّم الطلبة — the full measurement, per student
 #

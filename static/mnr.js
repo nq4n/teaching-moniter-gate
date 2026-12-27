@@ -100,3 +100,25 @@ function escapeHtml(s){
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+
+/* A browser renders <input type="date"> in its own locale, so an Arabic page
+   still shows 10/05/2026. The control cannot be restyled, so the readable date
+   goes beside it. Any input with data-ar-date gets one. */
+function mnrDateLabels(root){
+  (root || document).querySelectorAll('input[type=date][data-ar-date]').forEach(inp => {
+    let tag = inp.parentElement.querySelector('.ardate');
+    if (!tag){
+      tag = document.createElement('span');
+      tag.className = 'ardate';
+      tag.setAttribute('aria-live', 'polite');
+      inp.insertAdjacentElement('afterend', tag);
+    }
+    const paint = () => {
+      tag.textContent = inp.value ? arDate(inp.value) : '';
+      tag.hidden = !inp.value;
+    };
+    if (!inp.dataset.arBound){ inp.addEventListener('change', paint); inp.dataset.arBound = '1'; }
+    paint();
+  });
+}
+document.addEventListener('DOMContentLoaded', () => mnrDateLabels());

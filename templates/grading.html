@@ -71,7 +71,7 @@
             <div><label>الصف</label><select id="grade" onchange="onGrade()"></select></div>
             <div><label>الشعبة</label><select id="section" onchange="load()"></select></div>
             <div><label>أداة القياس</label><select id="tool" onchange="load()"></select></div>
-            <div><label>تاريخ التطبيق</label><input type="date" id="applied"></div>
+            <div><label>تاريخ التطبيق</label><input type="date" id="applied" data-ar-date></div>
           </div>
         </div>
 
@@ -188,7 +188,7 @@ async function load(){
   el('progress').textContent=`${d.marked} / ${d.total} مُقيَّم`;
   el('avg').style.display=d.average!=null?'inline-flex':'none';
   if(d.average!=null)el('avg').textContent=`المتوسط ${d.average}%`;
-  el('applied').value=d.tool.applied_date||'';
+  el('applied').value=d.tool.applied_date||''; mnrDateLabels();
   el('lead').innerHTML=`${esc(d.tool.kind||'')}${d.tool.lesson?` · ${esc(d.tool.lesson)}`:''}`
     +` · الدرجة من <b>${MAX}</b>. اترك الحقل فارغًا لمن لم يُقيَّم بعد.`;
 

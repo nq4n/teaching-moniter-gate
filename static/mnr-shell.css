@@ -317,3 +317,6 @@ details.fold .foldbody{padding:0 16px 16px;border-top:1px solid var(--line-soft)
   .tabs::-webkit-scrollbar{display:none}
   .tabs button{flex:0 0 auto;padding:0 14px;font-size:13px}
 }
+
+/* the readable date beside a native date input */
+.ardate{display:block;margin-top:5px;font-size:12px;color:var(--ink-3)}
