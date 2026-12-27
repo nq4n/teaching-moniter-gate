@@ -72,6 +72,22 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
 .bd{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
 .bd.a{background:#E2F5F2;color:#0C7266}.bd.b{background:#EEF2FF;color:#2D5BFF}
 .bd.c{background:#F3EEFF;color:#5B3FC4}.bd.d{background:#FFF6E6;color:#A8681B}
+
+/* ── وضع الاختبار المراقَب ── */
+.lockbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+  padding:11px 14px;margin-bottom:14px;border-radius:12px;
+  background:#FFF7E8;border:1px solid #F0DDBD;color:#8A5B11;font-size:13px;line-height:1.7}
+.lockbar svg{width:17px;height:17px;stroke-width:1.9;flex:0 0 17px}
+.lockbar .cnt{margin-inline-start:auto;background:#FBE3E3;color:#A32C2C;
+  border-radius:999px;padding:3px 11px;font-size:12.5px;font-weight:700}
+body.noselect{-webkit-user-select:none;user-select:none}
+body.noselect input,body.noselect textarea{-webkit-user-select:text;user-select:text}
+
+/* ما يراه الطالب قبل أن يبدأ */
+.warnbefore{border:1px solid #F0DDBD;background:#FFFBF2;border-radius:12px;
+  padding:14px 16px;margin-bottom:14px;font-size:13px;color:#8A5B11;line-height:1.9}
+.warnbefore b{display:block;margin-bottom:5px;font-size:13.5px;color:#6E480D}
+.warnbefore ul{margin:7px 0 0;padding-inline-start:19px}
 </style>
 </head>
 <body>
@@ -129,6 +145,7 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
       <span class="save" id="saveNote"></span>
       <span class="left" id="left">--:--</span>
     </div>
+    <div class="lockbar" id="lockBar" role="status" hidden></div>
     <div class="card">
       <div class="err" id="examErr"></div>
       <div id="questions"></div>
@@ -212,7 +229,8 @@ async function refresh(){
       if(e.show_score&&e.score!=null)pill+=` <span class="pill open">${e.score} / ${e.max_score}</span>`;
     }else if(e.phase==='open'){
       pill=`<span class="pill open">مفتوح الآن</span>`;
-      action=`<button class="btn go auto" onclick="start(${e.run_id})">${e.attempt_status==='in_progress'?'متابعة':'ابدأ'}</button>`;
+      action=`<button class="btn go auto" onclick="start(${e.run_id},${e.locked?'true':'false'},${e.max_violations||0})">${e.attempt_status==='in_progress'?'متابعة':'ابدأ'}</button>`;
+      if(e.locked)pill+=` <span class="pill warn">مراقَب</span>`;
     }else if(e.phase==='scheduled'){
       pill=`<span class="pill">يبدأ ${fmtDt(e.start_at)}</span>`;
     }else{
@@ -228,7 +246,14 @@ async function refresh(){
   if(el('tbR').className==='on')loadResults();
 }
 
-async function start(rid){
+async function start(rid, locked, maxV){
+  if(locked && !confirm(
+      'هذا اختبار مراقَب.\n\n'
+    + '• يُفتح بملء الشاشة.\n'
+    + '• إن خرجت من الصفحة أو بدّلت التطبيق، يُسجَّل ذلك ويراه معلّمك.\n'
+    + '• النسخ واللصق معطّلان.\n'
+    + (maxV ? `• بعد ${maxV} خروج، يُسلَّم اختبارك تلقائيًا كما هو.\n` : '')
+    + '\nهل تريد البدء؟')) return;
   err('examErr','');
   const r=await jreq(`/api/student/runs/${rid}`,{});
   const d=await r.json().catch(()=>({}));
@@ -239,6 +264,7 @@ async function start(rid){
   el('questions').innerHTML=(d.questions||[]).map((q,i)=>render(q,i)).join('');
   DEADLINE=d.deadline?new Date(d.deadline).getTime()-(new Date(d.now).getTime()-Date.now()):null;
   show('vExam');startClock();
+  if(d.locked)await enterLock(d);
   SAVER=setInterval(save,15000);
   window.scrollTo(0,0);
 }
@@ -290,6 +316,82 @@ function startClock(){
 }
 function stopClock(){if(TICK)clearInterval(TICK);if(SAVER)clearInterval(SAVER);TICK=SAVER=null;}
 
+
+/* ── وضع الاختبار المراقَب ───────────────────────────────────────────────
+   This watches ONE browser tab. It cannot see a second phone, a book, or the
+   student next to them. It records what this tab saw so the teacher has
+   something specific to ask about — "you left the exam for 4 minutes" beats
+   a suspicion. The student is told, before they start, exactly what is
+   recorded: a watched exam that hides its watching is a trap, and a student
+   who gets flagged without warning has a fair complaint.
+   ──────────────────────────────────────────────────────────────────────── */
+let LOCK = null;
+
+function lockBanner(){
+  const n = LOCK.count, max = LOCK.max;
+  el('lockBar').innerHTML = `
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 1 9 9c0 4-3 7.5-9 9-6-1.5-9-5-9-9a9 9 0 0 1 9-9z"/><path d="M12 8v4M12 16h.01"/></svg>
+    <span>اختبار مراقَب — الخروج من الصفحة يُسجَّل${max ? ` · يُسلَّم تلقائيًا بعد ${max}` : ''}</span>
+    ${n ? `<b class="cnt">خروج مسجَّل: ${n}${max ? ` من ${max}` : ''}</b>` : ''}`;
+  el('lockBar').hidden = false;
+}
+
+async function flagLeave(kind){
+  if (!LOCK || !PAPER || SUBMITTING) return;
+  const now = Date.now();
+  if (now - LOCK.last < 1200) return;      // one event per leave, not per flicker
+  LOCK.last = now;
+  LOCK.count++;
+  lockBanner();
+  try {
+    const r = await jreq(`/api/student/runs/${PAPER.run_id}/violation`, {kind});
+    const d = await r.json().catch(() => ({}));
+    if (d.count) { LOCK.count = d.count; lockBanner(); }
+    if (d.submitted){
+      stopClock();
+      el('result').innerHTML = `<div class="big" style="font-size:30px">سُلّم الاختبار</div>
+        <div class="lead" style="margin:10px 0 0">غادرت صفحة الاختبار ${d.count} مرات،
+          وهو الحدّ الذي ضبطه معلّمك. سُلّمت إجاباتك كما هي.</div>`;
+      PAPER = null; show('vDone'); window.scrollTo(0, 0);
+    }
+  } catch (e) { /* offline: the count still shows locally, and resyncs on the next event */ }
+}
+
+async function enterLock(paper){
+  LOCK = {count: paper.violations || 0, max: paper.max_violations || 0, last: 0};
+  lockBanner();
+  try { await document.documentElement.requestFullscreen({navigationUI: 'hide'}); }
+  catch (e) { /* refused or unsupported — the exam still runs, and leaving is still logged */ }
+
+  document.addEventListener('visibilitychange', onHidden);
+  window.addEventListener('blur', onBlur);
+  document.addEventListener('fullscreenchange', onFs);
+  ['copy', 'paste', 'cut', 'contextmenu'].forEach(ev =>
+    document.addEventListener(ev, onBlocked));
+  document.body.classList.add('noselect');
+}
+
+function exitLock(){
+  if (!LOCK) return;
+  document.removeEventListener('visibilitychange', onHidden);
+  window.removeEventListener('blur', onBlur);
+  document.removeEventListener('fullscreenchange', onFs);
+  ['copy', 'paste', 'cut', 'contextmenu'].forEach(ev =>
+    document.removeEventListener(ev, onBlocked));
+  document.body.classList.remove('noselect');
+  el('lockBar').hidden = true;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  LOCK = null;
+}
+
+function onHidden(){ if (document.hidden) flagLeave('hidden'); }
+function onBlur(){ flagLeave('blur'); }
+function onFs(){ if (!document.fullscreenElement && LOCK) flagLeave('fullscreen'); }
+function onBlocked(e){
+  e.preventDefault();
+  flagLeave(e.type === 'contextmenu' ? 'contextmenu' : e.type === 'paste' ? 'paste' : 'copy');
+}
+
 async function submitExam(auto){
   if(!PAPER||SUBMITTING)return;
   const total=(PAPER.questions||[]).length;
@@ -308,6 +410,7 @@ async function submitExam(auto){
     el('result').innerHTML=`<div class="big" style="font-size:34px">تم التسليم ✓</div>
       <div class="lead" style="margin:10px 0 0">${d.needs_review?'سيُصحّح معلّمك إجاباتك المكتوبة ثم تظهر درجتك.':'شكرًا — استلم معلّمك إجاباتك.'}</div>`;
   }
+  exitLock();
   PAPER=null;show('vDone');window.scrollTo(0,0);
 }
 window.addEventListener('beforeunload',e=>{if(PAPER&&!SUBMITTING){e.preventDefault();e.returnValue='';}});

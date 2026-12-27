@@ -265,6 +265,17 @@ class ExamRun(db.Model):
     allowed_json = db.Column(db.Text)   # JSON list[int] — an explicit allow-list of student ids
     shuffle = db.Column(db.Boolean, default=True)
     show_score = db.Column(db.Boolean, default=True)
+    locked = db.Column(db.Boolean, default=False)
+    """وضع الاختبار المراقَب — fullscreen required, leaving the page is recorded.
+
+    What this does NOT do, and cannot: stop a student reading the answers on a
+    second phone, or on paper under the desk. A web page can only see its own
+    tab. Everything here is about recording what happened in THIS tab, so the
+    teacher has evidence rather than a feeling. Sold as prevention it would be
+    a lie, and a teacher would stop invigilating because they trusted it.
+    """
+    max_violations = db.Column(db.Integer)
+    """Auto-submit after this many violations. NULL = never auto-submit."""
     state = db.Column(db.String(12), default="scheduled")  # scheduled / closed  (open is derived from the clock)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -297,6 +308,25 @@ class ExamAttempt(db.Model):
     percentage = db.Column(db.Float, default=0.0)
     needs_review = db.Column(db.Boolean, default=False)  # has open-text answers
     status = db.Column(db.String(12), default="in_progress")  # in_progress / submitted
+    violations_json = db.Column(db.Text)
+    """JSON list of {kind, at} — every time the student left this tab.
+
+    Kept as a log, not a count, because "switched away twice for 2 seconds"
+    and "switched away once for 4 minutes" are different events and only the
+    teacher can judge which matters.
+    """
+    violation_count = db.Column(db.Integer, default=0)
+    auto_submitted = db.Column(db.Boolean, default=False)
+
+    @property
+    def violations(self):
+        if not self.violations_json:
+            return []
+        try:
+            v = json.loads(self.violations_json)
+            return v if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
 
     __table_args__ = (db.UniqueConstraint("run_id", "student_id", name="uq_attempt_run_student"),)
 
@@ -2151,6 +2181,9 @@ def _run_json(run, now=None):
         "restricted": run.allowed_ids is not None,
         "shuffle": bool(run.shuffle),
         "show_score": bool(run.show_score),
+        "locked": bool(run.locked),
+        "max_violations": run.max_violations,
+        "flagged": len([a for a in run.attempts if (a.violation_count or 0) > 0]),
         "state": run.state,
         "phase": phase,
         "eligible": len(eligible),
@@ -2412,6 +2445,10 @@ def create_run(tid):
         allowed_json=allowed_json,
         shuffle=bool(data.get("shuffle", True)),
         show_score=bool(data.get("show_score", True)),
+        locked=bool(data.get("locked", False)),
+        max_violations=(int(data["max_violations"])
+                        if str(data.get("max_violations") or "").strip().isdigit()
+                        and int(data["max_violations"]) > 0 else None),
         state="scheduled",
     )
     db.session.add(run)
@@ -2500,6 +2537,8 @@ def run_detail(rid):
             "score": (round(a.score, 2) if a and a.status == "submitted" else None),
             "percentage": (round(a.percentage, 1) if a and a.status == "submitted" else None),
             "needs_review": bool(a.needs_review) if a else False,
+            "violation_count": (a.violation_count or 0) if a else 0,
+            "auto_submitted": bool(a.auto_submitted) if a else False,
             "started_at": iso_dt(a.started_at) if a else None,
             "submitted_at": iso_dt(a.submitted_at) if a else None,
         })
@@ -2573,6 +2612,11 @@ def attempt_review(rid, aid):
             "raw_points": a.raw_points, "total_points": a.total_points,
             "percentage": a.percentage, "needs_review": bool(a.needs_review),
             "started_at": iso_dt(a.started_at), "submitted_at": iso_dt(a.submitted_at),
+            "sid": a.student.sid,
+            "violation_count": a.violation_count or 0,
+            "auto_submitted": bool(a.auto_submitted),
+            "violations": [dict(v, label=VIOLATION_KINDS.get(v.get("kind"), v.get("kind")))
+                           for v in a.violations],
         },
         "questions": [
             dict(_question_json(q, reveal=True),
@@ -3620,6 +3664,8 @@ def student_me():
             "score": (round(a.score, 2) if a and a.status == "submitted" and run.show_score else None),
             "percentage": (round(a.percentage, 1) if a and a.status == "submitted" and run.show_score else None),
             "show_score": bool(run.show_score),
+            "locked": bool(run.locked),
+            "max_violations": run.max_violations,
             "can_enter": phase == "open" and (a is None or a.status == "in_progress"),
         })
     return jsonify({
@@ -3730,6 +3776,9 @@ def student_run(rid):
         "now": iso_dt(now),
         "deadline": iso_dt(deadline),
         "started_at": iso_dt(a.started_at),
+        "locked": bool(run.locked),
+        "max_violations": run.max_violations,
+        "violations": a.violation_count or 0,
         "questions": [
             dict(_question_json(q), saved=(saved.get(str(q.id)) or {}).get("value"))
             for q in qs
@@ -3756,6 +3805,58 @@ def student_save(rid):
     a.answers_json = json.dumps(answers, ensure_ascii=False)
     db.session.commit()
     return jsonify({"saved": True})
+
+
+VIOLATION_KINDS = {
+    "blur":       "غادر صفحة الاختبار",
+    "hidden":     "أخفى النافذة أو بدّل التطبيق",
+    "fullscreen": "خرج من وضع ملء الشاشة",
+    "copy":       "حاول النسخ",
+    "paste":      "حاول اللصق",
+    "contextmenu": "فتح قائمة الزرّ الأيمن",
+}
+
+
+@app.route("/api/student/runs/<int:rid>/violation", methods=["POST"])
+def student_violation(rid):
+    """Record that the student left the exam tab.
+
+    The browser reports this, so a determined student can stop it reporting.
+    That is fine: this is a record of what the page saw, for the teacher to
+    read, not a lock. It is deliberately append-only — the student's own
+    client cannot lower the count, only add to it.
+    """
+    st = current_student()
+    if st is None:
+        return jsonify({"error": "سجّل الدخول برمزك"}), 401
+    a = ExamAttempt.query.filter_by(run_id=rid, student_id=st.id).first()
+    if a is None or a.status == "submitted":
+        return jsonify({"error": "لا توجد محاولة جارية"}), 409
+
+    kind = str((request.get_json(silent=True) or {}).get("kind") or "blur")
+    if kind not in VIOLATION_KINDS:
+        kind = "blur"
+
+    log = a.violations
+    if len(log) < 200:                       # a stuck client cannot flood the row
+        log.append({"kind": kind, "at": iso_dt(utcnow())})
+        a.violations_json = json.dumps(log, ensure_ascii=False)
+    a.violation_count = (a.violation_count or 0) + 1
+
+    run = a.run
+    over = bool(run.max_violations) and a.violation_count >= run.max_violations
+    if over and a.status != "submitted":
+        # Submit whatever was answered so far, graded exactly as a normal hand-in.
+        answers = {k: v.get("value") for k, v in a.answers.items()}
+        earned, total, detail, needs_review = grade_answers(run.tool, answers)
+        a.answers_json = json.dumps(detail, ensure_ascii=False)
+        a.needs_review = needs_review
+        _finalize_attempt(a, earned, total)
+        a.auto_submitted = True
+    db.session.commit()
+    return jsonify({"count": a.violation_count,
+                    "max": run.max_violations,
+                    "submitted": bool(over)}), 200
 
 
 @app.route("/api/student/runs/<int:rid>/submit", methods=["POST"])
@@ -3828,7 +3929,10 @@ def ensure_columns():
         "score_entry": [("student_id", "INTEGER"), ("source", "VARCHAR(12)")],
         "student": [("seat_no", "INTEGER"), ("sid", "VARCHAR(32)")],
         "exam_run": [("label", "VARCHAR(120)"), ("show_score", "BOOLEAN"),
-                     ("allowed_json", "TEXT")],
+                     ("allowed_json", "TEXT"), ("locked", "BOOLEAN"),
+                     ("max_violations", "INTEGER")],
+        "exam_attempt": [("violations_json", "TEXT"), ("violation_count", "INTEGER"),
+                         ("auto_submitted", "BOOLEAN")],
     }
     for table, cols in wanted.items():
         try:

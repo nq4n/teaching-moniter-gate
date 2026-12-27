@@ -27,6 +27,16 @@
 .pk .c{font-size:11px;color:#8A93A3;direction:ltr}
 .pk.done{opacity:.5}
 @media(max-width:620px){.grid2{grid-template-columns:1fr}}
+
+.note-watch{font-size:12.5px;line-height:1.95;color:#6B4A12;background:#FFFBF2;
+  border:1px solid #F0DDBD;border-radius:10px;padding:12px 14px}
+.note-watch b{display:block;font-size:13px;color:#5A3C0A;margin-bottom:3px}
+.vlog{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.vlog .v{display:flex;gap:10px;align-items:center;font-size:12.5px;
+  padding:7px 11px;border-radius:9px;background:#FEF6F6;border:1px solid #F3D9D9;color:#8A2C2C}
+.vlog .v time{margin-inline-start:auto;color:#A86868;font-variant-numeric:tabular-nums;direction:ltr}
+.flagpill{background:#FBE3E3;color:#A32C2C;border-radius:999px;padding:3px 10px;
+  font-size:12px;font-weight:700}
 </style>
 {% endblock %}
 {% block crumb %}أضِف أسئلة لأي أداة قياس، ثم شغّل الاختبار للشعبة في الوقت المحدّد{% endblock %}
@@ -130,6 +140,23 @@
               <label style="display:flex;gap:7px;align-items:center;margin:0;font-weight:500"><input type="checkbox" id="r-show" checked style="width:auto;height:auto"> إظهار الدرجة للطالب</label>
               <label style="display:flex;gap:7px;align-items:center;margin:0;font-weight:500" id="absBox"><input type="checkbox" id="r-abs" style="width:auto;height:auto"> للغائبين فقط</label>
               <label style="display:flex;gap:7px;align-items:center;margin:0;font-weight:500"><input type="checkbox" id="r-pick" onchange="togglePick()" style="width:auto;height:auto"> لطلبة محدّدين فقط</label>
+              <label style="display:flex;gap:7px;align-items:center;margin:0;font-weight:500"><input type="checkbox" id="r-lock" onchange="toggleLock()" style="width:auto;height:auto"> وضع مراقَب</label>
+            </div>
+            <div id="lockBox" style="display:none;margin-top:12px">
+              <div class="note-watch">
+                <b>ما يفعله الوضع المراقَب</b>
+                يفتح الاختبار بملء الشاشة، ويعطّل النسخ واللصق، ويسجّل كل مرة
+                يخرج فيها الطالب من الصفحة أو يبدّل التطبيق — مع وقتها.
+                يُخبَر الطالب بذلك قبل أن يبدأ.
+                <b style="margin-top:9px">ما لا يفعله</b>
+                لا يمنع هاتفًا ثانيًا، ولا ورقة تحت الطاولة، ولا زميلًا بجانبه.
+                الصفحة لا ترى إلا نفسها. هذا سجلّ لتقرأه أنت، لا قفل —
+                ولا يُغني عن مراقبتك.
+              </div>
+              <div style="max-width:260px;margin-top:12px">
+                <label for="r-maxv">تسليم تلقائي بعد كم خروج؟ — اختياري</label>
+                <input type="number" id="r-maxv" min="1" max="20" placeholder="اتركه فارغًا: لا تسليم تلقائي">
+              </div>
             </div>
             <div id="pickBox" style="display:none;margin-top:14px">
               <div class="hd" style="margin-bottom:8px">
@@ -335,7 +362,8 @@ async function createRun(now){
   if(!now&&!start){toast('حدّد وقت البدء للجدولة',false);return;}
   const body={section_id:sec,start_at:start,end_at:toUtc(el('r-end').value),
     duration_min:el('r-dur').value||null,absentees_only:el('r-abs').checked,
-    shuffle:el('r-shuffle').checked,show_score:el('r-show').checked};
+    shuffle:el('r-shuffle').checked,show_score:el('r-show').checked,
+    locked:el('r-lock').checked,max_violations:el('r-maxv').value||null};
   if(el('r-pick').checked){
     const chosen=PICK.filter(s=>s.on).map(s=>s.id);
     if(!chosen.length){toast('حدّد الطلبة الذين يُفتح لهم الاختبار',false);return;}
@@ -377,6 +405,7 @@ function togglePk(i,e){if(e)e.preventDefault();PICK[i].on=!PICK[i].on;drawPick()
 function pickAll(on){PICK.forEach(s=>s.on=on);drawPick();}
 function pickAbsent(){PICK.forEach(s=>s.on=!s.done);drawPick();
   toast(`حُدّد ${PICK.filter(s=>s.on).length} طالبًا لم يسلّم هذا الاختبار`);}
+function toggleLock(){ el('lockBox').style.display = el('r-lock').checked ? 'block' : 'none'; }
 function togglePick(){
   const on=el('r-pick').checked;
   el('pickBox').style.display=on?'block':'none';
@@ -464,6 +493,22 @@ async function openRev(rid,aid,name){
       <span class="pill open">${a.score} / ${a.max_score} درجة</span>
       <button class="btn ghost sm" onclick="el('rev').classList.remove('on')">إغلاق</button></div>
     <p class="lead">عدّل نقاط أي سؤال ثم اضغط «حفظ التصحيح» — تُعاد الدرجة والنسبة تلقائيًا.</p>
+    ${a.violation_count ? `
+    <details class="fold" style="margin-bottom:14px" open>
+      <summary>سجلّ الخروج من الصفحة
+        <span class="flagpill">${a.violation_count}</span>
+        ${a.auto_submitted ? '<span class="pill warn">سُلّم تلقائيًا</span>' : ''}</summary>
+      <div class="foldbody">
+        <p class="lead" style="margin-top:0">ما رصدته الصفحة في نافذة الطالب.
+          لا يثبت غشًّا بذاته — اقرأه واسأل الطالب.</p>
+        <div class="vlog">${a.violations.map(v => `
+          <div class="v">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+            <span>${esc(v.label || v.kind)}</span>
+            <time>${v.at ? new Date(v.at).toLocaleTimeString('ar', {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : ''}</time>
+          </div>`).join('')}</div>
+      </div>
+    </details>` : ''}
     <div class="rows">${d.questions.map((q,i)=>`
       <div class="qrow">
         <div class="qt">${i+1}. ${esc(q.text)}</div>
