@@ -50,7 +50,6 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
           <div class="pct" id="pct">0%</div>
           <div class="bar"><div class="fill" id="fill" style="width:0%"></div></div>
           <div class="meta" id="meta"></div>
-          <span class="toast" id="toast"></span>
         </div>
 
         <div class="llist" id="llist"></div>
@@ -67,7 +66,9 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
 const el=(id)=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
 let STRUCTURE=[];
-function toast(msg,ok=true){const t=el('toast');t.className='toast '+(ok?'ok':'err');t.textContent=msg;setTimeout(()=>{t.className='toast';},3500);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(m, ok = true){ flash(m, ok ? 'ok' : 'err'); }
 function curGid(){return el('grade').value;}
 
 async function loadLessons(){

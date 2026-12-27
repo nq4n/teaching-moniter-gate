@@ -25,7 +25,7 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
 {% block heading %}إعداد الصفوف والشُعب{% endblock %}
 {% block actions %}
 <span class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>بدون أسماء — أرقام فقط</span>
-      <a class="btn-lnk" href="{{ url_for('entry') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>تسجيل الدرجات</a>
+      <a class="btn-lnk" href="{{ url_for('grading_page') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>رصد الدرجات</a>
 {% endblock %}
 {% block body %}
 <div class="card">
@@ -53,7 +53,7 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
 
       <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
         <div><div style="font-weight:600;font-size:15px">انتهيت من الإعداد؟</div><div class="muted" style="margin-top:3px">انتقل لتسجيل درجات كل أداة عند تنفيذها خلال الفصل.</div></div>
-        <a class="btn" href="{{ url_for('entry') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>الانتقال لتسجيل الدرجات</a>
+        <a class="btn" href="{{ url_for('grading_page') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>الانتقال لرصد الدرجات</a>
       </div>
 {% endblock %}
 {% block scripts %}
@@ -62,7 +62,9 @@ const PRESETS=[{name:'الصف الخامس',level:5},{name:'الصف الساد
 const el=(id)=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
 let STRUCTURE=[];
-function toast(id,msg,ok=true){const t=el(id);t.className='toast '+(ok?'ok':'err');t.textContent=msg;setTimeout(()=>{t.className='toast';},4000);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(_id, msg, ok = true){ flash(msg, ok ? 'ok' : 'err'); }
 function has(n){return STRUCTURE.find(g=>g.name===n);}
 function buildGradePicker(){
   el('gpick').innerHTML=`<div class="grow" style="border:none;background:none;padding-bottom:0"><span></span><span class="hh">الصف</span><span class="hh">أُدرّسه؟</span><span class="hh">عدد الشُعب</span></div>`+

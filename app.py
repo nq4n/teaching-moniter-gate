@@ -952,53 +952,17 @@ def lesson_detail(lid):
 @app.route("/api/sections/<int:sid>/tools/<int:tid>/scores", methods=["POST"])
 @login_required
 def bulk_scores(sid, tid):
-    """Paste a column of scores for one section + tool.
+    """Gone: marks used to be pasted here as a bare column of numbers.
 
-    Body: {"scores": "88 90, 75\n62", "max_score": 100, "replace": true}
-    Accepts a raw string (any whitespace/comma separated) or a list of numbers.
+    A score with no student attached cannot be tracked, cannot be totalled and
+    cannot be corrected, so there is one way to record a mark now — against a
+    named student, on the roster. Rows created by the old path are left alone;
+    they still count in the aggregate views and are flagged on the roster.
     """
-    s = Section.query.get_or_404(sid)
-    t = Tool.query.get_or_404(tid)
-    if s.grade.user_id != current_user.id or t.grade.user_id != current_user.id:
-        return jsonify({"error": "غير مصرّح"}), 403
-    if t.grade_id != s.grade_id:
-        return jsonify({"error": "الأداة لا تخص صف هذه الشعبة"}), 400
-
-    data = request.get_json(force=True) or {}
-    max_score = float(data.get("max_score", t.max_score) or 100)
-    if data.get("applied_date") not in (None, ""):
-        t.applied_date = parse_date(data.get("applied_date"))
-    raw = data.get("scores", "")
-    if isinstance(raw, list):
-        tokens = [str(x) for x in raw]
-    else:
-        tokens = re.split(r"[\s,،;]+", str(raw).strip())
-
-    values, skipped = [], 0
-    for tok in tokens:
-        if tok == "":
-            continue
-        try:
-            v = float(tok)
-        except ValueError:
-            skipped += 1
-            continue
-        if v < 0 or v > max_score:
-            skipped += 1
-            continue
-        values.append(v)
-
-    if data.get("replace"):
-        ScoreEntry.query.filter_by(section_id=sid, tool_id=tid).delete()
-
-    for v in values:
-        db.session.add(ScoreEntry(
-            section_id=sid, tool_id=tid,
-            score=v, max_score=max_score,
-            percentage=round((v / max_score) * 100, 2) if max_score else 0,
-        ))
-    db.session.commit()
-    return jsonify({"added": len(values), "skipped": skipped}), 201
+    return jsonify({
+        "error": "لم تعد الدرجات تُسجّل بلا أسماء — ارصدها في صفحة «رصد الدرجات» مقابل اسم الطالب",
+        "where": url_for("grading_page"),
+    }), 410
 
 
 @app.route("/api/sections/<int:sid>/tools/<int:tid>/scores", methods=["GET"])

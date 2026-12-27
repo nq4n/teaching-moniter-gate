@@ -56,7 +56,6 @@
 {% block crumb %}قيّم كل طالب باسمه — ودرجات الاختبارات الإلكترونية تصل هنا تلقائيًا{% endblock %}
 {% block heading %}تقييم الطلبة{% endblock %}
 {% block actions %}
-<span class="toast" id="toast"></span>
 {% endblock %}
 {% block body %}
 <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
@@ -81,6 +80,29 @@
           <p class="muted" style="margin-bottom:16px">سجّل طلبة الشعبة أولًا لتقييمهم بأسمائهم.</p>
           <a class="btn" style="display:inline-flex" href="{{ url_for('students_page') }}">تسجيل الطلبة</a>
         </div>
+
+        <details class="fold" id="toolCard" style="display:none">
+          <summary>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l1 3H8z"/><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M9 12h6M9 16h4"/></svg>
+            أدوات القياس في هذا الصف
+          </summary>
+          <div class="foldbody">
+            <p class="lead" style="margin-top:0">درجة كل أداة هي درجتها الرسمية، ومجموعها يساوي
+              درجة الفصل. <span id="toolSum"></span></p>
+            <div class="rows" id="toolRows"></div>
+            <div class="or">أضف أداة</div>
+            <div class="pickers">
+              <div><label for="ntName">اسم الأداة</label><input id="ntName" placeholder="مثال: سؤال قصير 3"></div>
+              <div><label for="ntKind">النوع</label><select id="ntKind">
+                <option>سؤال قصير</option><option>اختبار قصير</option><option>نشاط عملي</option>
+                <option>اختبار عملي</option><option>مشروع</option><option>الحوار</option>
+                <option>الامتحان النهائي</option></select></div>
+              <div><label for="ntMax">الدرجة العظمى</label><input type="number" id="ntMax" min="1" step="1" value="10"></div>
+              <div style="display:flex;align-items:flex-end">
+                <button class="btn wide" onclick="addTool()">أضف الأداة</button></div>
+            </div>
+          </div>
+        </details>
 
         <details class="fold" id="upCard" style="display:none">
           <summary>
@@ -136,13 +158,16 @@ const el=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let STRUCTURE=[],DATA=null,MAX=100;
 
-function toast(m,ok=true){const t=el('toast');t.className='toast '+(ok?'ok':'err');t.textContent=m;setTimeout(()=>t.className='toast',4200);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(m, ok = true){ flash(m, ok ? 'ok' : 'err'); }
 function bandClass(b){return {'متقدّم':'a','متمكّن':'b','قيد التطوّر':'c','مبتدئ':'d'}[b]||'d';}
 
 function onGrade(){
   const g=STRUCTURE.find(x=>String(x.id)===el('grade').value);
   el('section').innerHTML=(g&&g.sections||[]).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')||'<option value="">— لا شُعب —</option>';
   el('tool').innerHTML=(g&&g.tools||[]).map(t=>`<option value="${t.id}">${esc(t.name)} — ${t.max_score} درجة</option>`).join('')||'<option value="">— لا أدوات —</option>';
+  renderTools();
   load();
 }
 
@@ -328,6 +353,57 @@ async function save(){
   toast(d.error?d.error:`حُفظت ${d.saved||rows.length} درجة`,!d.error);
 }
 window.addEventListener('beforeunload',e=>{if(changed().length){e.preventDefault();e.returnValue='';}});
+
+function renderTools(){
+  const g = STRUCTURE.find(x => String(x.id) === el('grade').value);
+  if (!g){ el('toolCard').style.display = 'none'; return; }
+  el('toolCard').style.display = 'block';
+  const sum = (g.tools || []).reduce((a, t) => a + (t.max_score || 0), 0);
+  el('toolSum').innerHTML = (g.tools || []).length
+    ? `المجموع الآن <b>${sum}</b>${Math.abs(sum - 100) > 0.5
+        ? ' — وليس 100، فراجع الدرجات إن لم يكن ذلك مقصودًا.' : '.'}`
+    : '';
+  el('toolRows').innerHTML = (g.tools || []).map(t => `
+    <div class="row">
+      <div class="info"><div class="t">${esc(t.name)}</div>
+        <div class="u">${esc(t.kind || '')} · من ${t.max_score}${t.lesson ? ' · ' + esc(t.lesson) : ''}</div></div>
+      <button class="btn danger xs" onclick="delTool(${t.id}, '${esc(t.name).replace(/'/g, "\\'")}')">حذف</button>
+    </div>`).join('') || '<p class="muted">لا أدوات في هذا الصف بعد.</p>';
+}
+
+async function addTool(){
+  const g = STRUCTURE.find(x => String(x.id) === el('grade').value);
+  const name = el('ntName').value.trim();
+  if (!g || !name){ flash('اكتب اسم الأداة أولًا', 'err'); return; }
+  const max = parseFloat(el('ntMax').value) || 10;
+  try {
+    await mnrFetch(`/api/grades/${g.id}/tools`,
+      {method: 'POST', body: {name, kind: el('ntKind').value, max_score: max, weight: max}});
+    el('ntName').value = '';
+    flash(`أُضيفت الأداة «${name}»`);
+    await reload();
+  } catch (e) { flash(e.message, 'err'); }
+}
+
+async function delTool(tid, name){
+  if (!confirm(`حذف الأداة «${name}» وكل درجاتها المرصودة؟ لا يمكن التراجع.`)) return;
+  try {
+    await mnrFetch(`/api/tools/${tid}`, {method: 'DELETE'});
+    flash(`حُذفت الأداة «${name}»`);
+    await reload();
+  } catch (e) { flash(e.message, 'err'); }
+}
+
+async function reload(){
+  try { STRUCTURE = await mnrFetch('/api/structure'); } catch (e) { return; }
+  const keepGrade = el('grade').value, keepSection = el('section').value;
+  el('grade').innerHTML = STRUCTURE.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  el('grade').value = keepGrade;
+  onGrade();
+  if ([...el('section').options].some(o => o.value === keepSection)) el('section').value = keepSection;
+  renderTools();
+  await load();
+}
 
 async function init(){
   try{const r=await fetch('/api/structure');STRUCTURE=r.ok?await r.json():[];}catch(e){STRUCTURE=[];}

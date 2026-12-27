@@ -140,9 +140,16 @@ ok(t.put(f"/api/runs/{r3['id']}", json={"action": "extend", "minutes": 5}), "ext
 assert t.get(f"/api/runs/{r3['id']}").get_json()["phase"] == "open"
 print(" start_now / close / extend ✓")
 
-section("re-sync after a manual replace wipes the tool's scores")
-ok(t.post(f"/api/sections/{sec['id']}/tools/{tool['id']}/scores",
-          json={"scores": "9 8 7", "replace": True}), "replace")
+section("re-sync restores exam marks after the tool's scores are wiped")
+# Simulate a wipe (a deleted tool's marks, a restored backup) and re-sync.
+with A.app.app_context():
+    A.ScoreEntry.query.filter_by(section_id=sec["id"], tool_id=tool["id"]).delete()
+    for v in (9, 8, 7):
+        A.db.session.add(A.ScoreEntry(
+            section_id=sec["id"], tool_id=tool["id"], score=v,
+            max_score=tool["max_score"],
+            percentage=round(v / tool["max_score"] * 100, 2)))
+    A.db.session.commit()
 assert ok(t.get(f"/api/sections/{sec['id']}/tools/{tool['id']}/scores"), "sc")["count"] == 3
 n1 = ok(t.post(f"/api/runs/{run['id']}/sync", json={}), "sync")["synced"]
 n2 = ok(t.post(f"/api/runs/{r2['id']}/sync", json={}), "sync2")["synced"]

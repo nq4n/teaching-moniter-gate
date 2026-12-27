@@ -32,7 +32,6 @@
 {% block crumb %}أضِف أسئلة لأي أداة قياس، ثم شغّل الاختبار للشعبة في الوقت المحدّد{% endblock %}
 {% block heading %}الاختبارات الإلكترونية{% endblock %}
 {% block actions %}
-<span class="toast" id="toast"></span>
 {% endblock %}
 {% block body %}
 <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
@@ -174,7 +173,9 @@ const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'applicatio
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let STRUCTURE=[],OPTS=['',''],CUR_RUN=null,TIMER=null;
 
-function toast(m,ok=true){const t=el('toast');t.className='toast '+(ok?'ok':'err');t.textContent=m;setTimeout(()=>t.className='toast',3800);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(m, ok = true){ flash(m, ok ? 'ok' : 'err'); }
 function curGrade(){return STRUCTURE.find(g=>String(g.id)===el('grade').value);}
 function curTid(){return el('tool').value;}
 /* <input type="datetime-local"> is local time → send UTC ISO; render back as local. */
