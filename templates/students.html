@@ -127,14 +127,15 @@ async function load(){
 }
 function draw(){
   const q=(el('q').value||'').trim().toLowerCase();
-  const list=q?ROSTER.filter(s=>s.name.toLowerCase().includes(q)||s.code.toLowerCase().includes(q)):ROSTER;
+  const list=q?ROSTER.filter(s=>s.name.toLowerCase().includes(q)||s.code.toLowerCase().includes(q)||(s.sid||'').toLowerCase().includes(q)):ROSTER;
   el('cnt').textContent=ROSTER.length;
   el('listEmpty').style.display=list.length?'none':'block';
   el('listEmpty').textContent=ROSTER.length?'لا نتائج لهذا البحث.':'لا طلبة في هذه الشعبة بعد — ارفع الكشف أو الصق الأسماء بالأعلى.';
   el('list').innerHTML=list.map(s=>`
     <div class="scard ${s.active?'':'off'}">
       <div class="nm" title="${esc(s.name)}">${esc(s.name)}</div>
-      <div class="bot"><span class="code">${esc(s.code)}</span><span class="seat">${s.seat_no??''}</span></div>
+      <div class="bot"><span class="code">${esc(s.sid||'—')}</span><span class="seat">${s.seat_no??''}</span></div>
+      <div class="bot" style="margin-top:5px"><span class="muted" style="font-size:11px">رمز الدخول</span><span class="code" style="font-size:11px;opacity:.75">${esc(s.code)}</span></div>
       <div class="acts noprint">
         <button class="linkbtn" onclick="newCode(${s.id})">رقم جديد</button>
         <button class="linkbtn" onclick="rename(${s.id})">تعديل</button>

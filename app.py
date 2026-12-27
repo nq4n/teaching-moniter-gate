@@ -206,7 +206,15 @@ class Student(db.Model):
     section_id = db.Column(db.Integer, db.ForeignKey("section.id"), nullable=False, index=True)
     name = db.Column(db.String(120), nullable=False)
     code = db.Column(db.String(20), unique=True, nullable=False, index=True)
-    """رقم الطالب — the number the student signs in with (school-issued or generated)."""
+    """رقم الدخول — the secret the student signs in with (school-issued or generated)."""
+    sid = db.Column(db.String(32), index=True)
+    """المعرّف — G6s1n22: الصف ٦، الشعبة ١، رقم الطالب ٢٢.
+
+    This is the student's identity everywhere a person reads it: the roster,
+    the mark list, Excel exports, the bot. It is derived from where the student
+    sits, so it is readable and never has to be looked up — and because it is
+    therefore guessable, it is NOT what they sign in with. `code` is.
+    """
     seat_no = db.Column(db.Integer)           # رقم الطالب في الكشف
     active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -1664,6 +1672,76 @@ def number_taken(number, exclude_id=None):
     return q.first() is not None
 
 
+GRADE_WORDS = {
+    "الخامس": 5, "السادس": 6, "السابع": 7, "الثامن": 8, "التاسع": 9,
+    "العاشر": 10, "الحادي عشر": 11, "الثاني عشر": 12,
+}
+
+
+def grade_level(grade):
+    """The number of a grade: its stored level, else read from its name."""
+    if grade.level:
+        return int(grade.level)
+    name = grade.name or ""
+    for word, n in GRADE_WORDS.items():
+        if word in name:
+            return n
+    digits = re.sub(r"\D", "", name.translate(ARABIC_DIGITS))
+    return int(digits) if digits else 0
+
+
+def section_no(section):
+    """The number of a section: read from its name, else its position."""
+    digits = re.sub(r"\D", "", (section.name or "").translate(ARABIC_DIGITS))
+    if digits:
+        return int(digits)
+    siblings = sorted(section.grade.sections, key=lambda x: x.id)
+    return siblings.index(section) + 1 if section in siblings else 1
+
+
+def build_sid(student, section=None):
+    """G6s1n22 — grade 6, section 1, roster number 22.
+
+    Two teachers in different schools can both have a G6s1n22, and `sid` has to
+    stay unique so a lookup (the bot, an import, a search) resolves to one
+    student. A short school tag is appended only when a clash actually happens,
+    so the ordinary single-school case stays clean.
+    """
+    section = section or student.section
+    base = "G%ds%dn%s" % (grade_level(section.grade), section_no(section),
+                          student.seat_no if student.seat_no else "?")
+    taken = Student.query.filter(Student.sid == base, Student.id != student.id).first()
+    if taken is None:
+        return base
+    school = (section.grade.user.school or "") if section.grade.user else ""
+    tag = re.sub(r"[^A-Za-z0-9]", "", school)[:2].upper() \
+          or ("S%d" % (section.grade.user_id or 0))
+    for n in range(1, 60):
+        candidate = "%s-%s" % (base, tag if n == 1 else "%s%d" % (tag, n))
+        if Student.query.filter(Student.sid == candidate,
+                                Student.id != student.id).first() is None:
+            return candidate
+    return "%s-%s" % (base, secrets.token_hex(2).upper())
+
+
+def assign_sids(section):
+    """Give every student in a section an identifier that matches where they sit.
+
+    Called after anything that adds, removes or renumbers students, so the
+    identifier can never drift from the roster it describes. Students are read
+    back by query rather than through `section.students`, because that
+    collection is stale for rows added earlier in the same transaction.
+    """
+    db.session.flush()
+    students = (Student.query.filter_by(section_id=section.id)
+                .order_by(Student.seat_no.asc(), Student.id.asc()).all())
+    for st in students:
+        want = build_sid(st, section)
+        if st.sid != want:
+            st.sid = want
+    db.session.flush()
+
+
 def gen_student_code(length=6):
     """A random, unique student number. Random — not sequential — so one student
     cannot reach another's page by trying the number next to their own."""
@@ -1757,8 +1835,8 @@ def tool_total_points(tool):
 
 
 def _student_json(s, with_code=True):
-    d = {"id": s.id, "name": s.name, "seat_no": s.seat_no, "active": bool(s.active),
-         "section_id": s.section_id}
+    d = {"id": s.id, "name": s.name, "sid": s.sid, "seat_no": s.seat_no,
+         "active": bool(s.active), "section_id": s.section_id}
     if with_code:
         d["code"] = s.code
     return d
@@ -1847,7 +1925,8 @@ def section_students(sid):
         db.session.add(st)
         created.append(st)
     db.session.flush()
-    # Keep the anonymous head-count in step with the roster.
+    assign_sids(s)
+    # Keep the head-count in step with the roster.
     s.student_count = max(s.student_count or 0, len(s.students))
     db.session.commit()
     return jsonify({"added": len(created), "students": [_student_json(x) for x in created]}), 201
@@ -1865,6 +1944,7 @@ def student_detail(stid):
         sec = st.section
         db.session.delete(st)
         db.session.flush()
+        assign_sids(sec)
         sec.student_count = max(len(sec.students), 0)
         db.session.commit()
         return "", 204
@@ -1886,6 +1966,8 @@ def student_detail(stid):
         if number_taken(n, exclude_id=st.id):
             return jsonify({"error": f"الرقم {n} مستخدم لطالب آخر"}), 409
         st.code = n
+    db.session.flush()
+    assign_sids(st.section)
     db.session.commit()
     return jsonify(_student_json(st))
 
@@ -2130,7 +2212,8 @@ def run_detail(rid):
     for st in run_eligible_students(run):
         a = by_student.get(st.id)
         roster.append({
-            "student_id": st.id, "name": st.name, "code": st.code, "seat_no": st.seat_no,
+            "student_id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
+            "seat_no": st.seat_no,
             "attempt_id": (a.id if a else None),
             "status": (a.status if a else "absent"),
             "score": (round(a.score, 2) if a and a.status == "submitted" else None),
@@ -2371,7 +2454,8 @@ def roster_scores(sid, tid):
         e = rows.get(st.id)
         run_att = attempts.get(st.id)
         students.append({
-            "id": st.id, "name": st.name, "code": st.code, "seat_no": st.seat_no,
+            "id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
+            "seat_no": st.seat_no,
             "active": bool(st.active),
             "score": (round(e.score, 2) if e else None),
             "percentage": (round(e.percentage, 1) if e else None),
@@ -2411,6 +2495,7 @@ NAME_HEADERS = {
 SEAT_HEADERS = {"م", "ت", "no", "no.", "#", "seq", "التسلسل", "مسلسل", "رقم الكشف"}
 # The school's own student number — this becomes the number the student signs in with.
 NUMBER_HEADERS = {
+    "معرّف الطالب", "معرف الطالب", "المعرّف", "المعرف", "sid", "student sid",
     "رقم الطالب", "الرقم", "رقم", "الرقم المدني", "رقم الهوية", "الرقم الأكاديمي",
     "رقم الجلوس", "رقم القيد", "رقم الطالبة", "id", "student id", "student no",
     "student number", "number", "code", "الرمز", "رمز الدخول",
@@ -2587,20 +2672,26 @@ def import_students(sid):
             return jsonify(result), 200
         return jsonify({"error": "لا توجد أسماء صالحة في الملف"}), 400
 
-    nxt = max([x.seat_no or 0 for x in s.students] or [0])
+    taken_seats = {x.seat_no for x in s.students if x.seat_no}
+    nxt = max(taken_seats or {0})
     created = []
     for x in rows_out:
         seat = x["seat_no"]
-        if seat is None:
+        # The serial in the sheet is only a suggestion: if that roster number
+        # already belongs to somebody, the new student goes after the last one.
+        # Two students sharing a roster number would share an identifier too.
+        if seat is None or seat in taken_seats:
             nxt += 1
             seat = nxt
         else:
             nxt = max(nxt, seat)
+        taken_seats.add(seat)
         st = Student(section_id=sid, name=x["name"],
                      code=x["number"] or gen_student_code(), seat_no=seat)
         db.session.add(st)
         created.append(st)
     db.session.flush()
+    assign_sids(s)
     s.student_count = max(s.student_count or 0, len(s.students))
     db.session.commit()
     result["added"] = len(created)
@@ -2655,7 +2746,8 @@ def students_export(sid):
     ws.sheet_view.rightToLeft = True
     hdr = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="2D5BFF")
-    for j, (title, width) in enumerate([("م", 7), ("الاسم", 34), ("رقم الطالب", 18)], start=1):
+    for j, (title, width) in enumerate(
+            [("م", 7), ("الاسم", 34), ("معرّف الطالب", 16), ("رمز الدخول", 16)], start=1):
         c = ws.cell(row=1, column=j, value=title)
         c.font, c.fill = hdr, fill
         c.alignment = Alignment(horizontal="center")
@@ -2663,8 +2755,11 @@ def students_export(sid):
     for i, st in enumerate(s.students, start=2):
         ws.cell(row=i, column=1, value=st.seat_no or i - 1).alignment = Alignment(horizontal="center")
         ws.cell(row=i, column=2, value=st.name)
-        c = ws.cell(row=i, column=3, value=st.code)
+        c = ws.cell(row=i, column=3, value=st.sid or "")
         c.font = Font(bold=True, name="Consolas")
+        c.alignment = Alignment(horizontal="center")
+        c = ws.cell(row=i, column=4, value=st.code)
+        c.font = Font(name="Consolas")
         c.alignment = Alignment(horizontal="center")
     ws.freeze_panes = "A2"
     return _xlsx_response(wb, f"numbers_{s.grade.name}_{s.name}.xlsx")
@@ -2768,6 +2863,9 @@ def import_roster_scores(sid, tid):
         return jsonify({"error": "لم أجد عمود الدرجات — سمِّ العمود «الدرجة» واستخدم القالب الجاهز"}), 400
 
     by_number = {x.code: x for x in s.students}
+    # The sheet the teacher downloads carries G6s1n22; one they typed by hand
+    # may carry the sign-in code instead. Both resolve.
+    by_sid = {(x.sid or "").upper(): x for x in s.students if x.sid}
     by_name = {}
     for x in s.students:
         by_name.setdefault(_norm(x.name), []).append(x)
@@ -2780,7 +2878,10 @@ def import_roster_scores(sid, tid):
         if not ident_num and not ident_name:
             continue
         raw = _cell(r[score_col]) if score_col < len(r) else ""
-        st = by_number.get(ident_num) if ident_num else None
+        raw_ident = (_cell(r[num_col]) if num_col is not None and num_col < len(r) else "")
+        st = by_sid.get(re.sub(r"\s+", "", str(raw_ident)).translate(ARABIC_DIGITS).upper())
+        if st is None and ident_num:
+            st = by_number.get(ident_num)
         if st is None and ident_name:
             hits = by_name.get(_norm(ident_name)) or []
             st = hits[0] if len(hits) == 1 else None
@@ -2861,7 +2962,7 @@ def roster_scores_template(sid, tid):
     hdr = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="2D5BFF")
     for j, (title, width) in enumerate(
-            [("م", 7), ("رقم الطالب", 16), ("الاسم", 32), ("الدرجة", 12)], start=1):
+            [("م", 7), ("معرّف الطالب", 16), ("الاسم", 32), ("الدرجة", 12)], start=1):
         c = ws.cell(row=1, column=j, value=title)
         c.font, c.fill = hdr, fill
         c.alignment = Alignment(horizontal="center")
@@ -2874,7 +2975,7 @@ def roster_scores_template(sid, tid):
                 if e.student_id}
     for i, st in enumerate(s.students, start=2):
         ws.cell(row=i, column=1, value=st.seat_no or i - 1).alignment = Alignment(horizontal="center")
-        c = ws.cell(row=i, column=2, value=st.code)
+        c = ws.cell(row=i, column=2, value=st.sid or st.code)
         c.alignment = Alignment(horizontal="center")
         ws.cell(row=i, column=3, value=st.name)
         sc = ws.cell(row=i, column=4, value=existing.get(st.id))
@@ -3177,9 +3278,13 @@ def student_exam_page():
 @app.route("/api/student/login", methods=["POST"])
 def student_login():
     data = request.get_json(force=True) or {}
-    raw = re.sub(r"\s+", "", str(data.get("code") or "")).upper()
+    raw = re.sub(r"\s+", "", str(data.get("code") or "")).translate(ARABIC_DIGITS).upper()
     code = normalize_number(data.get("code"))
     st = Student.query.filter_by(code=code).first() if code else None
+    if st is None and raw:
+        # The readable identifier (G6s1n22) is accepted too, in any case and
+        # with any dashes or Arabic digits the student may have typed.
+        st = Student.query.filter(db.func.upper(Student.sid) == raw).first()
     if st is None and raw:
         # Students registered before numbers were introduced still hold an
         # alphanumeric code; keep those working rather than locking them out.
@@ -3190,7 +3295,7 @@ def student_login():
         return jsonify({"error": "حسابك موقوف — راجع معلّمك"}), 403
     session[STUDENT_SESSION_KEY] = st.id
     session.permanent = False
-    return jsonify({"student": {"id": st.id, "name": st.name,
+    return jsonify({"student": {"id": st.id, "name": st.name, "sid": st.sid,
                                 "section": st.section.name, "grade": st.section.grade.name}})
 
 
@@ -3238,7 +3343,7 @@ def student_me():
         })
     return jsonify({
         "now": iso_dt(now),
-        "student": {"id": st.id, "name": st.name, "code": st.code,
+        "student": {"id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
                     "section": st.section.name, "grade": st.section.grade.name},
         "exams": exams,
     })
@@ -3281,7 +3386,7 @@ def student_results():
 
     marked = [x for x in items if x["score"] is not None]
     return jsonify({
-        "student": {"name": st.name, "code": st.code,
+        "student": {"name": st.name, "sid": st.sid, "code": st.code,
                     "section": st.section.name, "grade": grade.name},
         "results": items,
         "marked": len(marked),
@@ -3440,7 +3545,7 @@ def ensure_columns():
         "user": [("term_name", "VARCHAR(120)"), ("term_start", "DATE")],
         "tool": [("applied_date", "DATE")],
         "score_entry": [("student_id", "INTEGER"), ("source", "VARCHAR(12)")],
-        "student": [("seat_no", "INTEGER")],
+        "student": [("seat_no", "INTEGER"), ("sid", "VARCHAR(32)")],
         "exam_run": [("label", "VARCHAR(120)"), ("show_score", "BOOLEAN"),
                      ("allowed_json", "TEXT")],
     }
@@ -3457,6 +3562,23 @@ def ensure_columns():
                     print(f"➕ migrated: {table}.{name}")
                 except Exception as exc:
                     print(f"⚠️ could not add {table}.{name}: {exc}")
+
+
+def backfill_sids():
+    """Give every student already in the database a readable identifier."""
+    try:
+        sections = Section.query.all()
+        changed = 0
+        for sec in sections:
+            before = {st.id: st.sid for st in sec.students}
+            assign_sids(sec)
+            changed += sum(1 for st in sec.students if st.sid != before.get(st.id))
+        if changed:
+            db.session.commit()
+            print(f"➕ assigned {changed} student identifiers")
+    except Exception as exc:
+        db.session.rollback()
+        print(f"⚠️ could not assign student identifiers: {exc}")
 
 
 def backfill_lessons():
@@ -3477,6 +3599,7 @@ def init_db():
         db.create_all()
         ensure_columns()
         backfill_lessons()
+        backfill_sids()
         admin_user = os.getenv("ADMIN_USERNAME")
         admin_pass = os.getenv("ADMIN_PASSWORD")
         if admin_user and admin_pass and not User.query.filter_by(username=admin_user).first():

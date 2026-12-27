@@ -368,7 +368,7 @@ function drawPick(){
     <label class="pk ${s.on?'on':''} ${s.done?'done':''}" onclick="togglePk(${i},event)">
       <input type="checkbox" ${s.on?'checked':''} onclick="event.stopPropagation();togglePk(${i},event)">
       <span class="n" title="${esc(s.name)}">${esc(s.name)}</span>
-      <span class="c">${esc(s.code)}</span>
+      <span class="c">${esc(s.sid||s.code)}</span>
     </label>`).join('')||'<span class="muted">لا طلبة مسجّلون في هذه الشعبة</span>';
   el('pickCount').textContent=`${PICK.filter(s=>s.on).length} محدّد`;
 }
@@ -435,7 +435,7 @@ async function loadRun(rid){
   el('monTable').innerHTML=`<thead><tr><th>#</th><th>الطالب</th><th>الرمز</th><th>الحالة</th><th>الدرجة</th><th>النسبة</th><th>سلّم في</th><th></th></tr></thead><tbody>`
     +(d.roster||[]).map(s=>{
       const [cls,lbl]=ST[s.status]||['','—'];
-      return `<tr><td>${s.seat_no??''}</td><td>${esc(s.name)}</td><td><span class="code">${esc(s.code)}</span></td>
+      return `<tr><td>${s.seat_no??''}</td><td>${esc(s.name)}</td><td><span class="code">${esc(s.sid||s.code)}</span></td>
         <td><span class="pill ${cls}">${lbl}</span>${s.needs_review?' <span class="pill warn">تصحيح</span>':''}</td>
         <td>${s.score!=null?`${s.score} / ${d.max_score}`:'—'}</td>
         <td>${s.percentage!=null?s.percentage+'%':'—'}</td>

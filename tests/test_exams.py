@@ -165,8 +165,11 @@ assert A.app.test_client().post("/api/student/login",
                                 json={"code": "99999999"}).status_code == 404
 assert A.app.test_client().get("/api/student/me").status_code == 401
 for page in ("/exam", "/exams", "/students", "/grading", "/dashboard",
-             "/lessons", "/entry", "/setup"):
+             "/lessons", "/progress", "/setup"):
     assert t.get(page).status_code == 200, page
-print(" cross-teacher 403 · bad number 404 · every page renders ✓")
+# the old mark-entry URL is kept alive and points at the roster
+r = t.get("/entry")
+assert r.status_code == 302 and r.headers["Location"].endswith("/grading"), r.headers
+print(" cross-teacher 403 · bad number 404 · every page renders · /entry → /grading ✓")
 
 print("\n✅ test_exams passed")

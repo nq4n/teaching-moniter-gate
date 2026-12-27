@@ -72,7 +72,8 @@ for path in (f"/api/sections/{sec['id']}/students.xlsx",
 
 exp = openpyxl.load_workbook(io.BytesIO(t.get(f"/api/sections/{sec['id']}/students.xlsx").data))
 rows = list(exp.active.iter_rows(values_only=True))
-assert rows[0] == ("م", "الاسم", "رقم الطالب") and len(rows) - 1 == 9
+assert rows[0] == ("م", "الاسم", "معرّف الطالب", "رمز الدخول") and len(rows) - 1 == 9
+assert all(r[2] and r[2].startswith("G") for r in rows[1:]), rows[1:3]
 print(" export header:", rows[0], "· rows:", len(rows) - 1)
 
 section("the shipped question template round-trips as-is")

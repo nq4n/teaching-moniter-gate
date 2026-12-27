@@ -181,7 +181,7 @@ async function load(){
       <div class="who">
         <div class="nm"><span class="seat">${s.seat_no??''}</span>${esc(s.name)}${s.active?'':' <span class="pill">موقوف</span>'}</div>
         <div class="meta">
-          <span class="code">${esc(s.code)}</span>
+          <span class="code">${esc(s.sid||s.code)}</span>
           <span class="pc">${s.percentage!=null?s.percentage+'%':'—'}</span>
           <span class="bd">${s.band?`<span class="band ${bandClass(s.band)}">${s.band}</span>`:''}</span>
           <span class="src">${s.source==='exam'
