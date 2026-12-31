@@ -493,6 +493,13 @@ async function openRev(rid,aid,name){
       <span class="pill open">${a.score} / ${a.max_score} درجة</span>
       <button class="btn ghost sm" onclick="el('rev').classList.remove('on')">إغلاق</button></div>
     <p class="lead">عدّل نقاط أي سؤال ثم اضغط «حفظ التصحيح» — تُعاد الدرجة والنسبة تلقائيًا.</p>
+    ${a.offline_at ? `
+    <div class="note-watch" style="margin-bottom:14px">
+      <b>سُلّم بلا اتصال</b>
+      سلّم الطالب في <b>${new Date(a.offline_at).toLocaleString('ar',{hour:'2-digit',minute:'2-digit',day:'numeric',month:'long'})}</b>
+      حسب ساعة جهازه، ووصلنا بعد عودة الشبكة. الوقت من الجهاز لا من الخادم،
+      فهو ما يقوله الجهاز لا ما نتحقّق منه.
+    </div>` : ''}
     ${a.violation_count ? `
     <details class="fold" style="margin-bottom:14px" open>
       <summary>سجلّ الخروج من الصفحة

@@ -354,6 +354,14 @@ class ExamAttempt(db.Model):
     """
     violation_count = db.Column(db.Integer, default=0)
     auto_submitted = db.Column(db.Boolean, default=False)
+    offline_at = db.Column(db.DateTime)
+    """When the student's own device says they handed in.
+
+    Set only when the hand-in reached us later than it happened, because the
+    network was down at the time. It is the device's clock, so it is a claim,
+    not a fact — kept beside the real arrival time and shown to the teacher
+    rather than used to decide anything.
+    """
 
     @property
     def violations(self):
@@ -2813,6 +2821,7 @@ def run_detail(rid):
             "needs_review": bool(a.needs_review) if a else False,
             "violation_count": (a.violation_count or 0) if a else 0,
             "auto_submitted": bool(a.auto_submitted) if a else False,
+            "offline_at": iso_dt(a.offline_at) if a else None,
             "started_at": iso_dt(a.started_at) if a else None,
             "submitted_at": iso_dt(a.submitted_at) if a else None,
         })
@@ -2889,6 +2898,7 @@ def attempt_review(rid, aid):
             "sid": a.student.sid,
             "violation_count": a.violation_count or 0,
             "auto_submitted": bool(a.auto_submitted),
+            "offline_at": iso_dt(a.offline_at),
             "violations": [dict(v, label=VIOLATION_KINDS.get(v.get("kind"), v.get("kind")))
                            for v in a.violations],
         },
@@ -4164,6 +4174,13 @@ def student_submit(rid):
     answers = {k: v.get("value") for k, v in a.answers.items()}
     answers.update({str(k): v for k, v in incoming.items()})
 
+    # The student's device may have held this hand-in while the wifi was down.
+    # Take it: refusing work that was finished on time because the network
+    # failed would punish the student for the school's connection.
+    claimed = parse_dt(data.get("offline_at")) if data.get("offline_at") else None
+    if claimed and claimed < utcnow():
+        a.offline_at = claimed
+
     earned, total, detail, needs_review = grade_answers(run.tool, answers)
     a.answers_json = json.dumps(detail, ensure_ascii=False)
     a.needs_review = needs_review
@@ -4218,7 +4235,7 @@ def ensure_columns():
                      ("allowed_json", "TEXT"), ("locked", "BOOLEAN"),
                      ("max_violations", "INTEGER")],
         "exam_attempt": [("violations_json", "TEXT"), ("violation_count", "INTEGER"),
-                         ("auto_submitted", "BOOLEAN")],
+                         ("auto_submitted", "BOOLEAN"), ("offline_at", "DATETIME")],
     }
     for table, cols in wanted.items():
         try:
