@@ -64,3 +64,6 @@ Thumbs.db
 
 # Keep example files
 !.env.example
+
+# نسخ احتياطية محلّية — تبقى على جهاز المعلّم، لا في المستودع
+backups/

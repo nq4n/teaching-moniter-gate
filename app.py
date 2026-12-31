@@ -1876,6 +1876,158 @@ def section_progress(sid):
 
 
 # ─────────────────────────────────────────────────────────────
+# النسخ الاحتياطي
+
+BACKUP_KEEP = 14
+
+
+def backup_dir():
+    """Beside the instance folder, not inside it: a copy of the database must
+    not sit where the app might open it as the database."""
+    return os.path.join(os.path.dirname(db_path()), "..", "backups")
+
+
+def db_path():
+    """The database file as it sits on disk.
+
+    Not parsed out of the URI: "sqlite:///teaching_monitor.db" is relative, and
+    Flask resolves it against the instance folder, so the string on its own
+    points at a file that is not there. SQLAlchemy has already done that work.
+    """
+    with app.app_context():
+        url = db.engine.url
+        return url.database if url.database and url.drivername.startswith("sqlite") else ""
+
+
+def backup_db(note=""):
+    """Copy the whole database to a dated file, and prove the copy is readable.
+
+    Not `cp`. The database runs in WAL mode, so at any instant part of the
+    newest data is in a side file and the main file alone is a half-written
+    picture of it — copying it with the app running can produce a file that
+    opens and is quietly missing the last lesson's marks. SQLite's own backup
+    walks the live database page by page and holds it still only as long as
+    each page needs, so the copy is whole and the class keeps answering.
+
+    The copy is then opened and checked. A backup nobody has read is not a
+    backup, and the morning a teacher needs it is the wrong morning to find
+    out.
+    """
+    src = db_path()
+    if not src or not os.path.exists(src):
+        raise RuntimeError("قاعدة البيانات ليست ملف SQLite")
+
+    folder = os.path.abspath(backup_dir())
+    os.makedirs(folder, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d-%H%M")
+    tag = ("-" + re.sub(r"[^\w-]", "", note)[:20]) if note else ""
+    dest = os.path.join(folder, f"manarah-{stamp}{tag}.db")
+
+    source = sqlite3.connect(src)
+    target = sqlite3.connect(dest)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+
+    check = sqlite3.connect(dest)
+    try:
+        verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
+        students = check.execute("SELECT COUNT(*) FROM student").fetchone()[0]
+        marks = check.execute("SELECT COUNT(*) FROM score_entry").fetchone()[0]
+    finally:
+        check.close()
+    if verdict != "ok":
+        os.remove(dest)
+        raise RuntimeError(f"النسخة تالفة ولم تُحفظ: {verdict}")
+
+    # keep the most recent few; a term of daily copies is a few megabytes
+    kept = sorted(f for f in os.listdir(folder)
+                  if f.startswith("manarah-") and f.endswith(".db"))
+    for old in kept[:-BACKUP_KEEP]:
+        try:
+            os.remove(os.path.join(folder, old))
+        except OSError:
+            pass
+
+    return {"path": dest, "name": os.path.basename(dest),
+            "bytes": os.path.getsize(dest), "students": students,
+            "marks": marks, "at": iso_dt(utcnow())}
+
+
+@app.after_request
+def _cache_static(resp):
+    """Fetch the fonts and stylesheet once per device, then never again.
+
+    Sixty devices on one weak access point re-fetching a quarter-megabyte of
+    fonts every lesson is the slowness teachers blame on "the system". The
+    font files never change, so they are cached for a year; the stylesheet and
+    script are cached for a day and revalidated, so a fix still reaches the
+    class the next morning without a hard refresh.
+
+    Nothing under /api/ is cached: those are marks.
+    """
+    path = request.path
+    if path.startswith("/static/fonts/"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "public, max-age=86400, must-revalidate"
+    elif path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/backup", methods=["POST"])
+@login_required
+def backup_now():
+    try:
+        return jsonify(backup_db())
+    except (RuntimeError, OSError, sqlite3.Error) as e:
+        return jsonify({"error": f"تعذّر أخذ النسخة: {e}"}), 500
+
+
+@app.route("/api/backup")
+@login_required
+def backup_list():
+    folder = os.path.abspath(backup_dir())
+    if not os.path.isdir(folder):
+        return jsonify({"backups": [], "folder": folder})
+    rows = []
+    for f in sorted(os.listdir(folder), reverse=True):
+        if f.startswith("manarah-") and f.endswith(".db"):
+            full = os.path.join(folder, f)
+            rows.append({"name": f, "bytes": os.path.getsize(full),
+                         "at": iso_dt(datetime.utcfromtimestamp(os.path.getmtime(full)))})
+    return jsonify({"backups": rows, "folder": folder, "keep": BACKUP_KEEP})
+
+
+@app.route("/api/backup/download")
+@login_required
+def backup_download():
+    """Hand the teacher the whole database to put on a USB stick.
+
+    Refused when the machine holds more than one teacher's account: the file
+    is the entire database, so downloading it would hand one teacher every
+    other teacher's students and marks. On a single-teacher laptop — which is
+    how this is meant to run — it is simply their own data.
+    """
+    if User.query.count() > 1:
+        return jsonify({
+            "error": "هذا الجهاز فيه أكثر من حساب معلّم، والملف يحمل بيانات الجميع. "
+                     "انسخ المجلّد من الجهاز نفسه بدل تنزيله من هنا.",
+            "folder": os.path.abspath(backup_dir()),
+        }), 403
+    try:
+        made = backup_db("manual")
+    except (RuntimeError, OSError, sqlite3.Error) as e:
+        return jsonify({"error": f"تعذّر أخذ النسخة: {e}"}), 500
+    return send_file(made["path"], as_attachment=True,
+                     download_name=made["name"],
+                     mimetype="application/vnd.sqlite3")
+
+
+# ─────────────────────────────────────────────────────────────
 # المزامنة — ملف صغير يحمل نتائج الحصّة إلى الخادم
 
 SYNC_VERSION = 1

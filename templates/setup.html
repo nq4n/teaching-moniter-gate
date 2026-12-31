@@ -67,8 +67,16 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
     الخادم بملف صغير بدل أن تحتاج إنترنتًا طوال الحصّة.</p>
   <div class="syncrow">
     <div>
+      <div class="t">نزّل نسخة احتياطية كاملة</div>
+      <div class="u">قاعدة البيانات كلّها — الطلبة والصفوف والدرجات. ضعها على فلاشة.
+        هذه وحدها تعيد بناء كل شيء لو تلف الجهاز.</div>
+    </div>
+    <a class="btn" href="/api/backup/download" download>نسخة احتياطية</a>
+  </div>
+  <div class="syncrow">
+    <div>
       <div class="t">نزّل ملف النتائج</div>
-      <div class="u" id="syncSize">درجاتك كلها في ملف مضغوط.</div>
+      <div class="u" id="syncSize">الدرجات فقط، لنقلها إلى جهاز يعرف الطلبة. ليست نسخة احتياطية.</div>
     </div>
     <a class="btn ghost" href="/api/sync/export" download>تنزيل</a>
   </div>
