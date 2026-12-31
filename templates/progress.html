@@ -69,6 +69,27 @@
   .tl .t{grid-template-columns:1fr auto}
   .tl .tc{grid-column:1/-1;margin-top:-2px}
 }
+
+/* نقل الدرجات إلى منصة الوزارة */
+.modal{position:fixed;inset:0;background:rgba(14,17,24,.55);z-index:400;
+  display:none;align-items:flex-start;justify-content:center;padding:24px 16px;overflow:auto}
+.modal.on{display:flex}
+.modal .sheet{background:var(--card);border-radius:var(--r-lg);max-width:680px;width:100%;
+  padding:22px;box-shadow:0 24px 60px rgba(14,17,24,.28)}
+.steps{counter-reset:s;display:flex;flex-direction:column;gap:14px;margin:16px 0}
+.steps li{counter-increment:s;list-style:none;display:flex;gap:12px;align-items:flex-start;
+  font-size:13.5px;line-height:1.85}
+.steps li::before{content:counter(s);flex:0 0 25px;height:25px;border-radius:50%;
+  background:var(--brand-soft);color:var(--brand);font-weight:700;font-size:12.5px;
+  display:flex;align-items:center;justify-content:center;margin-top:2px}
+.jsbox{font-family:ui-monospace,Menlo,monospace;font-size:11px;direction:ltr;text-align:left;
+  background:var(--sunk);border:1px solid var(--line);border-radius:var(--r-sm);
+  padding:11px;max-height:92px;overflow:auto;word-break:break-all;color:var(--ink-3);
+  white-space:pre-wrap;margin-top:7px}
+.gap{border:1px solid #F0DDBD;background:#FFFBF2;border-radius:var(--r-md);
+  padding:12px 14px;font-size:12.5px;color:#8A5B11;line-height:1.85;margin-bottom:12px}
+.gap b{display:block;margin-bottom:4px;color:#6E480D}
+.gap ul{margin:5px 0 0;padding-inline-start:19px}
 </style>
 {% endblock %}
 {% block crumb %}درجة كل طالب في كل أداة، ومجموعه حتى الآن{% endblock %}
@@ -125,6 +146,7 @@
 
   <div class="card" id="rosterCard" style="display:none">
     <div class="hd"><h3>كل الطلبة</h3><span class="spacer"></span>
+      <button class="btn ghost sm" onclick="openMoe()">تعبئة منصة الوزارة</button>
       <a class="btn ghost sm" id="xlsx" href="#">تصدير Excel</a></div>
     <p class="lead">اضغط على اسم الطالب لترى درجاته أداةً أداة ومقارنتها بمتوسط الشعبة.</p>
     <div class="sortbar">
@@ -140,6 +162,8 @@
     <div class="plist" id="roster"></div>
   </div>
 </div>
+
+<div class="modal" id="moe"><div class="sheet" id="moeBody"></div></div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -318,6 +342,72 @@ async function toggle(btn){
       row.querySelector('.detail').innerHTML = detail(s);
     } catch (e) { /* the row already shows everything but the comparison */ }
   }
+}
+
+
+/* ── نقل الدرجات إلى منصة الوزارة ────────────────────────────────────────
+   The ministry page has no import. A teacher retypes 27 marks per section,
+   and a mistyped mark is a wrong grade on a real record. This generates a
+   one-line command that fills the boxes from what is already recorded here.
+   It fills and stops — the teacher reads what landed and saves it. ──────── */
+async function openMoe(tool){
+  const sid = el('section').value;
+  if (!sid) return;
+  el('moe').classList.add('on');
+  el('moeBody').innerHTML = '<p class="muted">جارٍ التجهيز…</p>';
+  let d;
+  try { d = await mnrFetch(`/api/sections/${sid}/moe-fill${tool ? '?tool=' + tool : ''}`); }
+  catch (e) { el('moeBody').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+
+  const gaps = [];
+  if (d.blank.length) gaps.push(`<b>بلا درجة — لن تُعبّأ (${d.blank.length})</b><ul>${
+    d.blank.map(x => `<li>${esc(x.name)} <span class="code">${esc(x.sid||'')}</span> — ${esc(x.why)}</li>`).join('')}</ul>`);
+  if (d.duplicates.length) gaps.push(`<b>أسماء متطابقة بعد التطبيع — تخطّيتها</b>
+    <ul>${d.duplicates.map(x => `<li>${esc(x.name)} — ${x.students.map(esc).join('، ')}</li>`).join('')}</ul>
+    سمّهم بما يميّزهم في صفحة الطلبة، ثم أعد التوليد.`);
+
+  el('moeBody').innerHTML = `
+    <div class="hd"><h3>تعبئة منصة الوزارة</h3><span class="spacer"></span>
+      <button class="btn ghost sm" onclick="el('moe').classList.remove('on')">إغلاق</button></div>
+    <p class="lead">${esc(d.grade)} — ${esc(d.section)} · <b>${esc(d.scope)}</b> من ${d.out_of}
+      · جاهز <b>${d.ready}</b> من ${d.roster} طالبًا.</p>
+
+    <div style="margin:14px 0">
+      <label for="moeTool">الدرجة المنقولة</label>
+      <select class="sel" id="moeTool" onchange="openMoe(this.value||'')">
+        <option value="">مجموع الفصل — من ${d.out_of}</option>
+        ${d.tools.map(t => `<option value="${t.id}" ${String(t.id) === String(tool) ? 'selected' : ''}>${esc(t.name)} — من ${t.max_score}</option>`).join('')}
+      </select>
+    </div>
+
+    ${gaps.length ? `<div class="gap">${gaps.join('<hr style="border:none;border-top:1px solid #F0DDBD;margin:10px 0">')}</div>` : ''}
+
+    <ol class="steps">
+      <li>افتح صفحة إدخال الدرجات في منصة الوزارة، واختر الصف والشعبة والتقويم الصحيح.</li>
+      <li>انسخ الأمر بالزرّ أدناه.</li>
+      <li>في المنصة: اضغط <b>F12</b> ← <b>Console</b>، ألصق الأمر، ثم Enter.</li>
+      <li>تظهر رسالة بعدد ما عُبّئ وما لم ينطابق. <b>راجع الخانات ثم احفظ بنفسك</b> — الأمر لا يحفظ.</li>
+    </ol>
+
+    <button class="btn wide" onclick="copyMoe(this)">انسخ الأمر</button>
+    <div class="jsbox" id="moeJs">${esc(d.js.slice(0, 220))}…</div>
+    <p class="muted" style="margin-top:10px;font-size:12px">
+      يطابق بالاسم بعد تجاهل التشكيل والهمزات والتاء المربوطة وكلمة «بن».
+      إن اختلف اسم في المنصة عمّا عندك، سيُخبرك ولن يعبّئه.</p>`;
+  el('moeBody').dataset.js = d.js;
+}
+
+async function copyMoe(btn){
+  const js = el('moeBody').dataset.js || '';
+  try { await navigator.clipboard.writeText(js); }
+  catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = js; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  btn.textContent = 'نُسخ ✓';
+  flash('نُسخ الأمر — ألصقه في Console داخل منصة الوزارة');
+  setTimeout(() => btn.textContent = 'انسخ الأمر', 2500);
 }
 
 async function init(){

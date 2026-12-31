@@ -25,6 +25,7 @@ import hashlib
 import io
 import json
 import os
+import urllib.parse
 import re
 import secrets
 import statistics
@@ -1827,6 +1828,107 @@ def section_progress(sid):
             "full_total": round(sum(t.max_score or 0 for t in tools), 2),
         },
         "attention": attention[:12],
+    })
+
+
+# ─────────────────────────────────────────────────────────────
+# تعبئة منصة الوزارة — a bookmarklet the teacher runs on the ministry page
+
+MOE_HARAKAT = dict.fromkeys(range(0x064B, 0x0653))
+MOE_HARAKAT[0x0670] = None      # dagger alef
+MOE_HARAKAT[0x0640] = None      # tatweel
+
+
+def moe_norm(name):
+    """Normalise an Arabic name for matching against the ministry page.
+
+    This MUST stay character-for-character identical to the norm() inside the
+    generated bookmarklet. The two run on different machines over the same
+    names, and a single rule out of step here means a silent non-match that
+    the teacher only discovers as a blank box.
+    """
+    s = str(name or "").translate(MOE_HARAKAT)
+    for src, dst in (("أإآٱ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        for ch in src:
+            s = s.replace(ch, dst)
+    return " ".join(tok for tok in s.split() if tok and tok != "بن")
+
+
+@app.route("/api/sections/<int:sid>/moe-fill")
+@login_required
+def moe_fill(sid):
+    """The marks of one section, as a bookmarklet for the ministry's page.
+
+    It fills the boxes and stops. It does not press Save: the teacher reads
+    what landed and saves it themselves. A script that both types and submits
+    is a script nobody checks.
+
+    ?tool=<id> takes one measurement tool's mark; omitted, the term total.
+    """
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    tool_id = request.args.get("tool", type=int)
+    one = next((t for t in tools if t.id == tool_id), None) if tool_id else None
+
+    entries = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries.setdefault(e.tool_id, {})[e.student_id] = e
+
+    marks, blank, clashes = {}, [], {}
+    for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id)):
+        if not st.active:
+            continue
+        if one is not None:
+            e = entries.get(one.id, {}).get(st.id)
+            value = r(e.score, 2) if e else None
+        else:
+            rec = _student_record(st, tools, entries, current_user)
+            value = rec["earned"] if rec["marked"] else None
+
+        key = moe_norm(st.name)
+        if not key:
+            blank.append({"sid": st.sid, "name": st.name, "why": "الاسم فارغ"})
+            continue
+        if key in clashes:
+            # Two students whose names normalise the same would overwrite each
+            # other on the ministry page. Say so rather than fill one at random.
+            clashes[key].append(st.sid)
+            continue
+        clashes[key] = [st.sid]
+        if value is None:
+            blank.append({"sid": st.sid, "name": st.name, "why": "لا درجة مرصودة"})
+            continue
+        marks[key] = value
+
+    dup = {k: v for k, v in clashes.items() if len(v) > 1}
+    full_total = (one.max_score if one is not None
+                  else sum(t.max_score or 0 for t in tools))
+
+    payload = json.dumps(marks, ensure_ascii=False, separators=(",", ":"))
+    # The script itself lives in static/moe-fill.js so it stays readable and
+    # testable as JavaScript, instead of as an escaped Python string.
+    with open(os.path.join(app.static_folder, "moe-fill.js"), encoding="utf-8") as fh:
+        body = fh.read()
+    js = "javascript:" + urllib.parse.quote(
+        body.replace("/*__MARKS__*/{}", payload), safe="")
+
+    return jsonify({
+        "js": js,
+        "section": sec.name,
+        "grade": grade.name,
+        "scope": (one.name if one is not None else "مجموع الفصل"),
+        "out_of": full_total,
+        "ready": len(marks),
+        "roster": len([x for x in sec.students if x.active]),
+        "blank": blank,
+        "duplicates": [{"name": k, "students": v} for k, v in dup.items()],
+        "tools": [{"id": t.id, "name": t.name, "max_score": t.max_score} for t in tools],
+        "students": [{"key": k, "mark": v} for k, v in marks.items()],
     })
 
 

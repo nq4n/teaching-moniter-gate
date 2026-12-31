@@ -320,3 +320,16 @@ details.fold .foldbody{padding:0 16px 16px;border-top:1px solid var(--line-soft)
 
 /* the readable date beside a native date input */
 .ardate{display:block;margin-top:5px;font-size:12px;color:var(--ink-3)}
+
+/* ── checkboxes and radios ────────────────────────────────────────────────
+   These inherit the full-width input styling otherwise, so pages were
+   overriding them to width:auto;height:auto — which collapsed them to the
+   browser default 13px. That is below the 44px a finger needs, and these sit
+   on the exam setup screen a teacher uses on a phone. Size them properly
+   once, here, instead of per page. */
+input[type=checkbox], input[type=radio]{
+  width:21px;height:21px;min-height:0;flex:0 0 21px;margin:0;padding:0;
+  accent-color:var(--brand);cursor:pointer}
+/* the label is the real tap target: it carries the height */
+label:has(> input[type=checkbox]), label:has(> input[type=radio]){
+  min-height:var(--tap);display:inline-flex;align-items:center;gap:9px;cursor:pointer}

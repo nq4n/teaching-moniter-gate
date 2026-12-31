@@ -12,7 +12,10 @@
   padding:10px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--card)}
 .mrow.marked{border-color:#CFE6E1;background:#FBFEFD}
 .mrow.off{opacity:.6}
-.mrow .sel{width:20px;height:20px;margin:0;accent-color:var(--brand);cursor:pointer;flex:0 0 20px}
+.mrow .sel{width:22px;height:22px;margin:0;accent-color:var(--brand);cursor:pointer;flex:0 0 22px}
+/* the box is 22px but the finger gets the whole height of the row */
+.mrow label.pick{display:flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;margin:-11px 0;cursor:pointer}
 .mrow .who{min-width:0}
 .mrow .nm{font-weight:600;font-size:14.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .mrow .seat{color:var(--ink-4);font-weight:500;font-size:12px;font-variant-numeric:tabular-nums}
@@ -202,7 +205,7 @@ async function load(){
   el('bulk').style.display=d.tool.is_exam?'none':'flex';
 
   el('tbl').innerHTML=d.students.map(s=>`<div class="mrow${s.score!=null?' marked':''}${s.active?'':' off'}" data-id="${s.id}">
-      <input type="checkbox" class="sel" onchange="count()" aria-label="تحديد ${esc(s.name)}">
+      <label class="pick"><input type="checkbox" class="sel" onchange="count()" aria-label="تحديد ${esc(s.name)}"></label>
       <div class="who">
         <div class="nm"><span class="seat">${s.seat_no??''}</span>${esc(s.name)}${s.active?'':' <span class="pill">موقوف</span>'}</div>
         <div class="meta">

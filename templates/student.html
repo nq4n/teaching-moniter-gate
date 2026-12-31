@@ -47,7 +47,7 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
 .opt{display:flex;align-items:center;gap:11px;border:1px solid #E6E8EE;border-radius:11px;padding:12px 14px;margin-bottom:8px;cursor:pointer;font-size:14.5px}
 .opt:hover{background:#FBFCFE}
 .opt.sel{border-color:#2D5BFF;background:#F5F8FF;font-weight:600}
-.opt input{width:auto;height:auto;margin:0;flex:0 0 auto}
+.opt input{margin:0;flex:0 0 auto}
 .timer{position:sticky;top:0;z-index:20;background:#15171E;color:#fff;border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:12px;font-size:14px;flex-wrap:wrap;margin-bottom:14px}
 .timer .left{margin-inline-start:auto;font-weight:700;font-size:19px;font-variant-numeric:tabular-nums;direction:ltr}
 .timer.low{background:#B42318}
@@ -88,6 +88,11 @@ body.noselect input,body.noselect textarea{-webkit-user-select:text;user-select:
   padding:14px 16px;margin-bottom:14px;font-size:13px;color:#8A5B11;line-height:1.9}
 .warnbefore b{display:block;margin-bottom:5px;font-size:13.5px;color:#6E480D}
 .warnbefore ul{margin:7px 0 0;padding-inline-start:19px}
+
+input[type=checkbox],input[type=radio]{width:21px;height:21px;min-height:0;flex:0 0 21px;
+  margin:0;padding:0;accent-color:#2D5BFF;cursor:pointer}
+label:has(> input[type=checkbox]),label:has(> input[type=radio]){min-height:44px;
+  display:inline-flex;align-items:center;gap:9px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -171,7 +176,15 @@ let PAPER=null,ANSWERS={},DEADLINE=null,TICK=null,SAVER=null,SUBMITTING=false;
 
 function show(v){['vLogin','vList','vExam','vDone'].forEach(x=>el(x).style.display=x===v?(x==='vLogin'?'block':'block'):'none');}
 function err(id,m){const e=el(id);if(!m){e.className='err';e.textContent='';return;}e.className='err on';e.textContent=m;}
-function fmtDt(iso){if(!iso)return'';return new Date(iso).toLocaleString('ar',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}
+const AR_MONTHS=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+const AR_DAYS=['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function fmtDt(iso){
+  if(!iso)return'';
+  const d=new Date(iso);
+  const h=d.getHours(), m=String(d.getMinutes()).padStart(2,'0');
+  const ap=h<12?'ص':'م', h12=h%12||12;
+  return `${AR_DAYS[d.getDay()]} ${d.getDate()} ${AR_MONTHS[d.getMonth()]} · ${h12}:${m} ${ap}`;
+}
 
 async function login(){
   const code=el('code').value.trim();
@@ -218,7 +231,7 @@ async function refresh(){
   if(r.status===401){el('who').style.display='none';el('out').style.display='none';show('vLogin');el('code').focus();return;}
   const d=await r.json();
   el('who').style.display='block';el('out').style.display='inline-flex';
-  el('who').innerHTML=`<b>${esc(d.student.name)}</b>${esc(d.student.grade)} · ${esc(d.student.section)} · <span class="ltr">${esc(d.student.code)}</span>`;
+  el('who').innerHTML=`<b>${esc(d.student.name)}</b>${esc(d.student.grade)} · ${esc(d.student.section)} · <span class="ltr">${esc(d.student.sid||'')}</span>`;
   el('listLead').innerHTML=`الاختبارات التي شغّلها معلّمك لشعبتك. الاختبار يُفتح في وقته المحدّد ويُغلق تلقائيًا.`;
   const ex=d.exams||[];
   el('listEmpty').style.display=ex.length?'none':'block';
