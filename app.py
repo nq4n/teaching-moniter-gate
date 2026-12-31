@@ -20,10 +20,15 @@ from flask_login import (
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from decimal import Decimal, ROUND_HALF_UP
+import sqlite3
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime, date, timedelta, timezone
 import hashlib
 import io
 import json
+import gzip
 import os
 import urllib.parse
 import re
@@ -68,6 +73,16 @@ def _build_db_uri():
 app.config["SQLALCHEMY_DATABASE_URI"] = _build_db_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+    # A whole class sits an exam at once, so the writes (answers autosaving,
+    # papers being handed in) overlap. SQLite's default rollback journal locks
+    # the entire file for each write, and the 30 students waiting behind it get
+    # "database is locked". These three settings are what make it hold up.
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"].update({
+        "connect_args": {"timeout": 30, "check_same_thread": False},
+        "pool_size": 20, "max_overflow": 40,
+    })
+
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-key-change-in-production")
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSON_AS_ASCII"] = False  # keep Arabic readable in JSON responses
@@ -92,6 +107,27 @@ if os.getenv("TRUST_PROXY", "1").lower() in ("1", "true", "yes"):
 
 CORS(app)
 db = SQLAlchemy(app)
+
+
+@event.listens_for(Engine, "connect")
+def _sqlite_pragmas(dbapi_connection, _record):
+    """Make SQLite survive a class of 30 answering at the same time.
+
+    WAL lets readers carry on while one writer commits, instead of every
+    request queueing behind a whole-file lock. busy_timeout makes a blocked
+    write wait its turn for 30 seconds rather than failing instantly with
+    "database is locked" — which, mid-exam, is a student losing their answers.
+    synchronous=NORMAL is the right trade with WAL: a power cut can cost the
+    last moments, never the file.
+    """
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return                       # Postgres and others tune themselves
+    cur = dbapi_connection.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA synchronous=NORMAL")
+    cur.execute("PRAGMA busy_timeout=30000")
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
 
@@ -1828,6 +1864,142 @@ def section_progress(sid):
             "full_total": round(sum(t.max_score or 0 for t in tools), 2),
         },
         "attention": attention[:12],
+    })
+
+
+# ─────────────────────────────────────────────────────────────
+# المزامنة — ملف صغير يحمل نتائج الحصّة إلى الخادم
+
+SYNC_VERSION = 1
+
+
+def _sync_payload(user, since=None):
+    """Everything the server does not already have, and nothing else.
+
+    The exam itself runs on the school's own network — papers, answers and
+    marking never leave the building. What has to travel is only the outcome:
+    a student's identifier and a number. Written as short keys and no
+    whitespace, a whole section is a few kilobytes, which is the difference
+    between a school with real internet and a school without one.
+    """
+    rows = []
+    for g in _grades_for_user():
+        for sec in g.sections:
+            by_sid = {st.id: st.sid for st in sec.students}
+            for e in ScoreEntry.query.filter_by(section_id=sec.id).all():
+                if not e.student_id or not by_sid.get(e.student_id):
+                    continue              # nothing to identify it by upstream
+                if since and e.created_at and e.created_at <= since:
+                    continue
+                rows.append({
+                    "s": by_sid[e.student_id],
+                    "t": e.tool.name,
+                    "v": r(e.score, 2),
+                    "m": e.max_score,
+                    "k": (e.source or "manual")[:1],      # m / e
+                    "a": iso_dt(e.created_at),
+                })
+    return {
+        "v": SYNC_VERSION,
+        "school": user.school,
+        "by": user.username,
+        "at": iso_dt(utcnow()),
+        "n": len(rows),
+        "rows": rows,
+    }
+
+
+@app.route("/api/sync/export")
+@login_required
+def sync_export():
+    """Download the results as one small gzipped file.
+
+    ?since=<ISO date> sends only what was recorded after that, so a daily
+    upload stays small however long the term gets.
+    """
+    since = parse_dt(request.args.get("since")) if request.args.get("since") else None
+    data = _sync_payload(current_user, since)
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    packed = gzip.compress(raw, 9)
+
+    if request.args.get("inspect"):
+        return jsonify({"rows": data["n"], "json_bytes": len(raw),
+                        "gzip_bytes": len(packed), "at": data["at"]})
+
+    stamp = date.today().isoformat()
+    resp = app.response_class(packed, mimetype="application/gzip")
+    resp.headers["Content-Disposition"] = f'attachment; filename="manarah-{stamp}.json.gz"'
+    resp.headers["X-Manarah-Rows"] = str(data["n"])
+    return resp
+
+
+@app.route("/api/sync/import", methods=["POST"])
+@login_required
+def sync_import():
+    """Take a file produced by sync_export on a school laptop.
+
+    Matching is by the readable identifier and the tool's name, because ids
+    from a laptop's own database mean nothing here. A mark already recorded
+    is updated rather than duplicated, so re-sending the same file twice
+    changes nothing — which matters when a upload fails halfway and the
+    teacher sends it again.
+    """
+    blob = request.get_data()
+    if not blob:
+        return jsonify({"error": "لا ملف"}), 400
+    try:
+        if blob[:2] == b"\x1f\x8b":
+            blob = gzip.decompress(blob)
+        data = json.loads(blob.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return jsonify({"error": "الملف تالف أو ليس ملف مزامنة"}), 400
+    if data.get("v") != SYNC_VERSION:
+        return jsonify({"error": f"إصدار ملف غير مدعوم: {data.get('v')}"}), 400
+
+    students, tools = {}, {}
+    for g in _grades_for_user():
+        for t in g.tools:
+            tools.setdefault((g.id, t.name), t)
+        for sec in g.sections:
+            for st in sec.students:
+                if st.sid:
+                    students[st.sid.upper()] = (st, sec, g)
+
+    added = updated = 0
+    unknown_students, unknown_tools = set(), set()
+    for row in (data.get("rows") or [])[:20000]:
+        found = students.get(str(row.get("s") or "").upper())
+        if not found:
+            unknown_students.add(row.get("s"))
+            continue
+        st, sec, g = found
+        tool = tools.get((g.id, row.get("t")))
+        if tool is None:
+            unknown_tools.add(row.get("t"))
+            continue
+        try:
+            value = float(row.get("v"))
+        except (TypeError, ValueError):
+            continue
+        mx = float(row.get("m") or tool.max_score or 100)
+        e = ScoreEntry.query.filter_by(section_id=sec.id, tool_id=tool.id,
+                                       student_id=st.id).first()
+        if e is None:
+            e = ScoreEntry(section_id=sec.id, tool_id=tool.id, student_id=st.id)
+            db.session.add(e)
+            added += 1
+        else:
+            updated += 1
+        e.score, e.max_score = value, mx
+        e.percentage = round(value / mx * 100, 2) if mx else 0
+        e.source = "exam" if str(row.get("k") or "m").startswith("e") else "manual"
+    db.session.commit()
+
+    return jsonify({
+        "added": added, "updated": updated,
+        "skipped_students": sorted(x for x in unknown_students if x)[:20],
+        "skipped_tools": sorted(x for x in unknown_tools if x)[:20],
+        "from": data.get("by"), "at": data.get("at"),
     })
 
 
@@ -3856,7 +4028,19 @@ def student_run(rid):
         a = ExamAttempt(run_id=rid, student_id=st.id, started_at=now,
                         total_points=tool_total_points(run.tool))
         db.session.add(a)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # Two requests for the same student arrived together — a double tap
+            # on «ابدأ», or a phone that retried on a slow network. One of them
+            # created the attempt; take that one rather than failing the student.
+            db.session.rollback()
+            a = ExamAttempt.query.filter_by(run_id=rid, student_id=st.id).first()
+            if a is None:
+                return jsonify({"error": "تعذّر بدء الاختبار — حاول مرة أخرى"}), 503
+            if a.status == "submitted":
+                return jsonify({"error": "سلّمت هذا الاختبار بالفعل",
+                                "phase": "submitted"}), 409
 
     deadline = run.end_at
     if run.duration_min:

@@ -19,6 +19,16 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
 .sec-item{display:grid;grid-template-columns:1.4fr 1fr auto;gap:10px;align-items:center;padding:8px 10px;border:1px solid #E6E8EE;border-radius:10px}
 .sec-item .lbl{font-size:11px;color:#8A93A3;font-weight:600;margin-bottom:4px}
 .danger-zone{display:flex;justify-content:flex-start;margin-top:16px;padding-top:14px;border-top:1px solid #F0F2F6}
+
+.syncrow{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 0;
+  border-top:1px solid var(--line-soft)}
+.syncrow .t{font-weight:600;font-size:14px}
+.syncrow .u{font-size:12.5px;color:var(--ink-3);margin-top:3px;line-height:1.7}
+.syncrow .btn{margin-inline-start:auto}
+.syncout{margin-top:13px;padding:12px 14px;border-radius:var(--r-md);font-size:13px;line-height:1.85}
+.syncout.ok{background:var(--advanced-soft);color:var(--advanced-ink);border:1px solid #BFE6E1}
+.syncout.err{background:#FEF6F6;color:#8A2C2C;border:1px solid #F3D9D9}
+.syncout ul{margin:6px 0 0;padding-inline-start:19px}
 </style>
 {% endblock %}
 {% block crumb %}إعداد البنية{% endblock %}
@@ -51,7 +61,30 @@ input:focus,select:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3px 
         <span class="toast" id="s-toast"></span>
       </div>
 
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <div class="card">
+  <div class="hd"><h3>المزامنة مع الخادم</h3></div>
+  <p class="lead">إن كنت تشغّل المنارة على جهازك في المدرسة، انقل النتائج إلى
+    الخادم بملف صغير بدل أن تحتاج إنترنتًا طوال الحصّة.</p>
+  <div class="syncrow">
+    <div>
+      <div class="t">نزّل ملف النتائج</div>
+      <div class="u" id="syncSize">درجاتك كلها في ملف مضغوط.</div>
+    </div>
+    <a class="btn ghost" href="/api/sync/export" download>تنزيل</a>
+  </div>
+  <div class="syncrow">
+    <div>
+      <div class="t">ارفع ملفًا من جهاز المدرسة</div>
+      <div class="u">يُحدّث الدرجة الموجودة ولا يكرّرها — ارفع الملف نفسه مرتين بلا قلق.</div>
+    </div>
+    <label class="btn ghost" style="cursor:pointer">
+      اختر ملفًا<input type="file" accept=".gz,.json" onchange="uploadSync(this)" hidden>
+    </label>
+  </div>
+  <div id="syncOut"></div>
+</div>
+
+<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
         <div><div style="font-weight:600;font-size:15px">انتهيت من الإعداد؟</div><div class="muted" style="margin-top:3px">انتقل لتسجيل درجات كل أداة عند تنفيذها خلال الفصل.</div></div>
         <a class="btn" href="{{ url_for('grading_page') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>الانتقال لرصد الدرجات</a>
       </div>
@@ -105,5 +138,41 @@ async function reload(){
 async function reloadQuiet(){try{const r=await fetch('/api/structure');STRUCTURE=r.ok?await r.json():STRUCTURE;}catch(e){}}
 window.__mnrManualLoader=true;
 reload().finally(()=>window.__mnrHideLoader&&window.__mnrHideLoader());
+
+async function syncSize(){
+  try {
+    const d = await fetch('/api/sync/export?inspect=1').then(r => r.json());
+    document.getElementById('syncSize').textContent =
+      `${d.rows} درجة · ${(d.gzip_bytes/1024).toFixed(1)} ك.ب مضغوطة`;
+  } catch (e) { /* leave the default wording */ }
+}
+
+async function uploadSync(input){
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const out = document.getElementById('syncOut');
+  out.className = 'syncout'; out.textContent = 'جارٍ الرفع…';
+  try {
+    const r = await fetch('/api/sync/import',
+      {method: 'POST', body: f, headers: {'Content-Type': 'application/gzip'}});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'تعذّر الاستيراد');
+    const extra = [];
+    if (d.skipped_students.length) extra.push(
+      `<li>معرّفات لا تعرفها: ${d.skipped_students.map(escapeHtml).join('، ')}</li>`);
+    if (d.skipped_tools.length) extra.push(
+      `<li>أدوات غير موجودة: ${d.skipped_tools.map(escapeHtml).join('، ')}</li>`);
+    out.className = 'syncout ok';
+    out.innerHTML = `أُضيفت ${d.added} وحُدّثت ${d.updated} درجة`
+      + (d.from ? ` · من ${escapeHtml(d.from)}` : '')
+      + (extra.length ? `<ul>${extra.join('')}</ul>` : '');
+    syncSize();
+  } catch (e) {
+    out.className = 'syncout err';
+    out.textContent = e.message;
+  }
+  input.value = '';
+}
+syncSize();
 </script>
 {% endblock %}
