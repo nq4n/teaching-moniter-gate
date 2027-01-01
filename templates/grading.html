@@ -1,46 +1,67 @@
-<!DOCTYPE html>
-{% import 'macros.html' as ui %}
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>تقييم الطلبة — المنارة</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr-shell.css') }}">
+{% extends 'base.html' %}
+{% block title %}تقييم الطلبة{% endblock %}
+{% block head %}
 <style>
-.gtable td,.gtable th{padding:7px 10px}
-.gtable tr.marked{background:#FBFEFD}
-.gtable input[type=number]{height:36px;width:92px;font-weight:600}
-.gtable input.over{border-color:#B42318;box-shadow:0 0 0 3px rgba(180,35,24,.1)}
-.gtable .nm{font-weight:600}
-.gtable .ck{width:34px}
-.gtable input[type=checkbox]{width:auto;height:auto;margin:0;cursor:pointer}
+/* ── the mark list ──
+   One row per student, identical on laptop and phone: who on the right,
+   the mark box on the left, big enough to hit with a thumb. The mark box
+   is the only thing on this page that needs to be fast, so it gets the size. */
+.marklist{display:flex;flex-direction:column;gap:8px;max-width:760px}
+.bulk{max-width:760px}
+.mrow{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;
+  padding:10px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--card)}
+.mrow.marked{border-color:#CFE6E1;background:#FBFEFD}
+.mrow.off{opacity:.6}
+.mrow .sel{width:22px;height:22px;margin:0;accent-color:var(--brand);cursor:pointer;flex:0 0 22px}
+/* the box is 22px but the finger gets the whole height of the row */
+.mrow label.pick{display:flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;margin:-11px 0;cursor:pointer}
+.mrow .who{min-width:0}
+.mrow .nm{font-weight:600;font-size:14.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.mrow .seat{color:var(--ink-4);font-weight:500;font-size:12px;font-variant-numeric:tabular-nums}
+.mrow .meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+.mrow .pc{font-size:12px;color:var(--ink-3);direction:ltr;font-variant-numeric:tabular-nums}
+.mrow .code{font-size:11.5px;padding:2px 7px;letter-spacing:.06em}
+.mrow .sc{width:86px;height:52px;font-size:20px;font-weight:700;text-align:center;
+  border-radius:var(--r-md);flex:0 0 86px}
+.mrow .sc::-webkit-outer-spin-button,.mrow .sc::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.mrow .sc[type=number]{-moz-appearance:textfield}
+.mrow .sc.over{border-color:var(--danger);box-shadow:0 0 0 3px rgba(180,35,24,.1)}
+.mrow .sc:placeholder-shown{font-weight:500;color:var(--ink-4)}
 .band{font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
-.band.a{background:#E2F5F2;color:#0C7266}
-.band.b{background:#EEF2FF;color:#2D5BFF}
+.band.a{background:var(--advanced-soft);color:var(--advanced-ink)}
+.band.b{background:var(--brand-soft);color:var(--brand)}
 .band.c{background:#F3EEFF;color:#5B3FC4}
 .band.d{background:#FFF6E6;color:#A8681B}
-.bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#F8FAFF;border:1px solid #E1E8FF;border-radius:12px;padding:12px 15px;margin-bottom:14px}
-.bulk input[type=number]{width:104px;height:38px}
-.bulk .spacer{margin-inline-start:auto}
-.savebar{position:sticky;bottom:0;background:#fff;border-top:1px solid #E6E8EE;padding:14px 0 2px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:6px}
-.note{font-size:12.5px;color:#8A5B11;background:#FFF9EC;border:1px solid #F3E4C4;border-radius:10px;padding:10px 14px;line-height:1.8;margin-bottom:14px}
-.note a{color:#2D5BFF;font-weight:600}
-</style>
-</head>
-<body>
-{{ ui.loader() }}
-<div class="app">
-  {{ ui.sidenav('grading', username, school) }}
-  <div class="main">
-    <header class="top">
-      <div><div class="crumb">قيّم كل طالب باسمه — ودرجات الاختبارات الإلكترونية تصل هنا تلقائيًا</div><h1>تقييم الطلبة</h1></div>
-      <div class="spacer"></div>
-      <span class="toast" id="toast"></span>
-    </header>
 
-    <div class="body">
-      <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
+.bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#F8FAFF;
+  border:1px solid #E1E8FF;border-radius:var(--r-md);padding:12px 15px;margin-bottom:14px}
+.bulk input[type=number]{width:104px}
+.bulk .spacer{margin-inline-start:auto}
+
+/* the save bar docks to the bottom of the card and never covers a student */
+.savebar{position:sticky;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);
+  padding:14px 0 2px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.note{font-size:12.5px;color:#8A5B11;background:#FFF9EC;border:1px solid #F3E4C4;
+  border-radius:var(--r);padding:10px 14px;line-height:1.8;margin-bottom:14px}
+.note a{color:var(--brand);font-weight:600}
+
+@media(max-width:899px){
+  .mrow{padding:9px 11px;gap:9px}
+  .mrow .nm{font-size:14px}
+  .mrow .sc{width:76px;height:50px;font-size:19px;flex:0 0 76px}
+  .savebar{bottom:calc(var(--bottom-h) - 1px)}
+  .bulk{padding:11px 12px}
+  .bulk input[type=number]{width:88px}
+}
+</style>
+{% endblock %}
+{% block crumb %}قيّم كل طالب باسمه — ودرجات الاختبارات الإلكترونية تصل هنا تلقائيًا{% endblock %}
+{% block heading %}تقييم الطلبة{% endblock %}
+{% block actions %}
+{% endblock %}
+{% block body %}
+<div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
         <div style="font-weight:600;font-size:16px;margin-bottom:6px">لا توجد صفوف بعد</div>
         <p class="muted" style="margin-bottom:18px">هيّئ صفوفك وشُعبك، وسجّل الطلبة، ثم عُد لهنا.</p>
         <a class="btn" style="display:inline-flex" href="{{ url_for('setup_page') }}">إعداد الصفوف</a>
@@ -53,7 +74,7 @@
             <div><label>الصف</label><select id="grade" onchange="onGrade()"></select></div>
             <div><label>الشعبة</label><select id="section" onchange="load()"></select></div>
             <div><label>أداة القياس</label><select id="tool" onchange="load()"></select></div>
-            <div><label>تاريخ التطبيق</label><input type="date" id="applied"></div>
+            <div><label>تاريخ التطبيق</label><input type="date" id="applied" data-ar-date></div>
           </div>
         </div>
 
@@ -63,19 +84,47 @@
           <a class="btn" style="display:inline-flex" href="{{ url_for('students_page') }}">تسجيل الطلبة</a>
         </div>
 
-        <div class="card" id="upCard" style="display:none">
-          <div class="hd"><h3>رفع الدرجات من ملف</h3><div class="spacer"></div>
-            <a class="btn ghost sm" id="scTpl" href="#">تحميل كشف الدرجات</a></div>
-          <p class="lead">القالب ينزل مُعبّأً بأسماء الشعبة وأرقامها — اكتب الدرجات وارفعه.
-            تُطابَق كل درجة بصاحبها عبر <b>رقم الطالب</b> (أو الاسم إن لم يوجد رقم)، وتُعرض لك المطابقة قبل الحفظ.</p>
-          <div class="drop" id="scDrop" onclick="document.getElementById('scFile').click()">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5M12 5v13"/></svg></div>
-            <div class="t">اسحب كشف الدرجات هنا أو اضغط للاختيار</div>
-            <div class="s">Excel ‏(.xlsx) أو CSV — عمود رقم الطالب وعمود الدرجة</div>
+        <details class="fold" id="toolCard" style="display:none">
+          <summary>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l1 3H8z"/><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M9 12h6M9 16h4"/></svg>
+            أدوات القياس في هذا الصف
+          </summary>
+          <div class="foldbody">
+            <p class="lead" style="margin-top:0">درجة كل أداة هي درجتها الرسمية، ومجموعها يساوي
+              درجة الفصل. <span id="toolSum"></span></p>
+            <div class="rows" id="toolRows"></div>
+            <div class="or">أضف أداة</div>
+            <div class="pickers">
+              <div><label for="ntName">اسم الأداة</label><input id="ntName" placeholder="مثال: سؤال قصير 3"></div>
+              <div><label for="ntKind">النوع</label><select id="ntKind">
+                <option>سؤال قصير</option><option>اختبار قصير</option><option>نشاط عملي</option>
+                <option>اختبار عملي</option><option>مشروع</option><option>الحوار</option>
+                <option>الامتحان النهائي</option></select></div>
+              <div><label for="ntMax">الدرجة العظمى</label><input type="number" id="ntMax" min="1" step="1" value="10"></div>
+              <div style="display:flex;align-items:flex-end">
+                <button class="btn wide" onclick="addTool()">أضف الأداة</button></div>
+            </div>
           </div>
-          <input type="file" id="scFile" accept=".xlsx,.xlsm,.csv" style="display:none" onchange="scPick(this.files[0])">
-          <div id="scPrev"></div>
-        </div>
+        </details>
+
+        <details class="fold" id="upCard" style="display:none">
+          <summary>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5M12 5v13"/></svg>
+            رفع الدرجات من ملف Excel
+          </summary>
+          <div class="foldbody">
+            <p class="lead" style="margin-top:0">القالب ينزل مُعبّأً بأسماء الشعبة وأرقامها — اكتب الدرجات وارفعه.
+              تُطابَق كل درجة بصاحبها عبر <b>رقم الطالب</b> (أو الاسم إن لم يوجد رقم)، وتُعرض لك المطابقة قبل الحفظ.</p>
+            <a class="btn ghost sm" id="scTpl" href="#" style="margin-bottom:14px">تحميل كشف الدرجات</a>
+            <div class="drop" id="scDrop" onclick="document.getElementById('scFile').click()">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5M12 5v13"/></svg></div>
+              <div class="t">اسحب كشف الدرجات هنا أو اضغط للاختيار</div>
+              <div class="s">Excel ‏(.xlsx) أو CSV — عمود رقم الطالب وعمود الدرجة</div>
+            </div>
+            <input type="file" id="scFile" accept=".xlsx,.xlsm,.csv" style="display:none" onchange="scPick(this.files[0])">
+            <div id="scPrev"></div>
+          </div>
+        </details>
 
         <div class="card" id="main" style="display:none">
           <div class="hd">
@@ -90,13 +139,13 @@
             <label style="margin:0">تحديد الكل وإعطاء درجة موحّدة</label>
             <input type="number" id="bulkVal" min="0" step="0.25" placeholder="الدرجة">
             <button class="btn sm" onclick="applyAll()">طبّق على المحدّدين</button>
-            <button class="btn ghost sm" onclick="toggleAll(true)">تحديد الكل</button>
+            <button class="btn ghost sm" id="ckAllBtn" onclick="toggleAll(true)">تحديد الكل</button>
             <button class="btn ghost sm" onclick="toggleAll(false)">إلغاء التحديد</button>
             <div class="spacer"></div>
             <span class="muted" id="selCount">0 محدّد</span>
           </div>
 
-          <div style="overflow:auto"><table class="gtable" id="tbl"></table></div>
+          <div class="marklist" id="tbl"></div>
 
           <div class="savebar">
             <button class="btn" id="saveBtn" onclick="save()">حفظ الدرجات</button>
@@ -105,22 +154,23 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
-</div>
-
+{% endblock %}
+{% block scripts %}
 <script>
 const el=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let STRUCTURE=[],DATA=null,MAX=100;
 
-function toast(m,ok=true){const t=el('toast');t.className='toast '+(ok?'ok':'err');t.textContent=m;setTimeout(()=>t.className='toast',4200);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(m, ok = true){ flash(m, ok ? 'ok' : 'err'); }
 function bandClass(b){return {'متقدّم':'a','متمكّن':'b','قيد التطوّر':'c','مبتدئ':'d'}[b]||'d';}
 
 function onGrade(){
   const g=STRUCTURE.find(x=>String(x.id)===el('grade').value);
   el('section').innerHTML=(g&&g.sections||[]).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')||'<option value="">— لا شُعب —</option>';
   el('tool').innerHTML=(g&&g.tools||[]).map(t=>`<option value="${t.id}">${esc(t.name)} — ${t.max_score} درجة</option>`).join('')||'<option value="">— لا أدوات —</option>';
+  renderTools();
   load();
 }
 
@@ -141,7 +191,7 @@ async function load(){
   el('progress').textContent=`${d.marked} / ${d.total} مُقيَّم`;
   el('avg').style.display=d.average!=null?'inline-flex':'none';
   if(d.average!=null)el('avg').textContent=`المتوسط ${d.average}%`;
-  el('applied').value=d.tool.applied_date||'';
+  el('applied').value=d.tool.applied_date||''; mnrDateLabels();
   el('lead').innerHTML=`${esc(d.tool.kind||'')}${d.tool.lesson?` · ${esc(d.tool.lesson)}`:''}`
     +` · الدرجة من <b>${MAX}</b>. اترك الحقل فارغًا لمن لم يُقيَّم بعد.`;
 
@@ -154,23 +204,23 @@ async function load(){
   // Activities and projects are the case for one mark across the class.
   el('bulk').style.display=d.tool.is_exam?'none':'flex';
 
-  el('tbl').innerHTML=`<thead><tr>
-      <th class="ck"><input type="checkbox" onchange="toggleAll(this.checked)" id="ckAll"></th>
-      <th>#</th><th>الطالب</th><th>الرمز</th><th>الدرجة (من ${MAX})</th><th>النسبة</th><th>المستوى</th><th>المصدر</th>
-    </tr></thead><tbody>`
-    +d.students.map(s=>`<tr data-id="${s.id}" class="${s.score!=null?'marked':''}">
-      <td class="ck"><input type="checkbox" class="sel" onchange="count()"></td>
-      <td class="muted">${s.seat_no??''}</td>
-      <td class="nm">${esc(s.name)}${s.active?'':' <span class="pill">موقوف</span>'}</td>
-      <td><span class="code">${esc(s.code)}</span></td>
-      <td><input type="number" class="sc" min="0" max="${MAX}" step="0.25"
-           value="${s.score??''}" oninput="onEdit(this)" onchange="onEdit(this)"></td>
-      <td class="pc muted">${s.percentage!=null?s.percentage+'%':'—'}</td>
-      <td class="bd">${s.band?`<span class="band ${bandClass(s.band)}">${s.band}</span>`:'—'}</td>
-      <td>${s.source==='exam'
-            ?`<span class="pill open">اختبار</span>${s.needs_review?' <span class="pill warn">تصحيح</span>':''}`
-            :s.source?'<span class="pill">المعلّم</span>':'<span class="muted">—</span>'}</td>
-    </tr>`).join('')+'</tbody>';
+  el('tbl').innerHTML=d.students.map(s=>`<div class="mrow${s.score!=null?' marked':''}${s.active?'':' off'}" data-id="${s.id}">
+      <label class="pick"><input type="checkbox" class="sel" onchange="count()" aria-label="تحديد ${esc(s.name)}"></label>
+      <div class="who">
+        <div class="nm"><span class="seat">${s.seat_no??''}</span>${esc(s.name)}${s.active?'':' <span class="pill">موقوف</span>'}</div>
+        <div class="meta">
+          <span class="code">${esc(s.sid||s.code)}</span>
+          <span class="pc">${s.percentage!=null?s.percentage+'%':'—'}</span>
+          <span class="bd">${s.band?`<span class="band ${bandClass(s.band)}">${s.band}</span>`:''}</span>
+          <span class="src">${s.source==='exam'
+            ?`<span class="pill open">اختبار</span>${s.needs_review?' <span class="pill warn">بحاجة تصحيح</span>':''}`
+            :''}</span>
+        </div>
+      </div>
+      <input type="number" class="sc" min="0" max="${MAX}" step="0.25" inputmode="decimal"
+        placeholder="—" aria-label="درجة ${esc(s.name)} من ${MAX}"
+        value="${s.score??''}" oninput="onEdit(this)" onchange="onEdit(this)">
+    </div>`).join('');
   count();dirty(0);
 }
 
@@ -178,7 +228,7 @@ function onEdit(input){
   const v=input.value;
   const bad=v!==''&&(isNaN(+v)||+v<0||+v>MAX);
   input.classList.toggle('over',bad);
-  const tr=input.closest('tr');
+  const tr=input.closest('.mrow');
   const pc=(v===''||bad)?null:Math.round((+v/MAX)*1000)/10;
   tr.querySelector('.pc').textContent=pc!=null?pc+'%':'—';
   const b=pc==null?null:(pc>=85?'متقدّم':pc>=70?'متمكّن':pc>=55?'قيد التطوّر':'مبتدئ');
@@ -194,7 +244,7 @@ function dirty(force){
 function changed(){
   if(!DATA)return [];
   const byId={};DATA.students.forEach(s=>byId[s.id]=s);
-  return [...document.querySelectorAll('#tbl tbody tr')].filter(tr=>{
+  return [...document.querySelectorAll('#tbl .mrow')].filter(tr=>{
     const cur=tr.querySelector('.sc').value.trim();
     const was=byId[tr.dataset.id].score;
     return cur!==(was==null?'':String(was));
@@ -202,7 +252,6 @@ function changed(){
 }
 function toggleAll(on){
   document.querySelectorAll('#tbl .sel').forEach(c=>c.checked=on);
-  const a=el('ckAll');if(a)a.checked=on;
   count();
 }
 function count(){
@@ -213,7 +262,7 @@ function applyAll(){
   const v=el('bulkVal').value.trim();
   if(v===''){toast('اكتب الدرجة أولًا',false);return;}
   if(isNaN(+v)||+v<0||+v>MAX){toast(`الدرجة يجب أن تكون بين 0 و ${MAX}`,false);return;}
-  const rows=[...document.querySelectorAll('#tbl tbody tr')].filter(tr=>tr.querySelector('.sel').checked);
+  const rows=[...document.querySelectorAll('#tbl .mrow')].filter(tr=>tr.querySelector('.sel').checked);
   if(!rows.length){toast('حدّد الطلبة أولًا',false);return;}
   rows.forEach(tr=>{const i=tr.querySelector('.sc');i.value=v;onEdit(i);});
   toast(`طُبّقت ${v} على ${rows.length} طالبًا — اضغط «حفظ الدرجات»`);
@@ -308,6 +357,57 @@ async function save(){
 }
 window.addEventListener('beforeunload',e=>{if(changed().length){e.preventDefault();e.returnValue='';}});
 
+function renderTools(){
+  const g = STRUCTURE.find(x => String(x.id) === el('grade').value);
+  if (!g){ el('toolCard').style.display = 'none'; return; }
+  el('toolCard').style.display = 'block';
+  const sum = (g.tools || []).reduce((a, t) => a + (t.max_score || 0), 0);
+  el('toolSum').innerHTML = (g.tools || []).length
+    ? `المجموع الآن <b>${sum}</b>${Math.abs(sum - 100) > 0.5
+        ? ' — وليس 100، فراجع الدرجات إن لم يكن ذلك مقصودًا.' : '.'}`
+    : '';
+  el('toolRows').innerHTML = (g.tools || []).map(t => `
+    <div class="row">
+      <div class="info"><div class="t">${esc(t.name)}</div>
+        <div class="u">${esc(t.kind || '')} · من ${t.max_score}${t.lesson ? ' · ' + esc(t.lesson) : ''}</div></div>
+      <button class="btn danger xs" onclick="delTool(${t.id}, '${esc(t.name).replace(/'/g, "\\'")}')">حذف</button>
+    </div>`).join('') || '<p class="muted">لا أدوات في هذا الصف بعد.</p>';
+}
+
+async function addTool(){
+  const g = STRUCTURE.find(x => String(x.id) === el('grade').value);
+  const name = el('ntName').value.trim();
+  if (!g || !name){ flash('اكتب اسم الأداة أولًا', 'err'); return; }
+  const max = parseFloat(el('ntMax').value) || 10;
+  try {
+    await mnrFetch(`/api/grades/${g.id}/tools`,
+      {method: 'POST', body: {name, kind: el('ntKind').value, max_score: max, weight: max}});
+    el('ntName').value = '';
+    flash(`أُضيفت الأداة «${name}»`);
+    await reload();
+  } catch (e) { flash(e.message, 'err'); }
+}
+
+async function delTool(tid, name){
+  if (!confirm(`حذف الأداة «${name}» وكل درجاتها المرصودة؟ لا يمكن التراجع.`)) return;
+  try {
+    await mnrFetch(`/api/tools/${tid}`, {method: 'DELETE'});
+    flash(`حُذفت الأداة «${name}»`);
+    await reload();
+  } catch (e) { flash(e.message, 'err'); }
+}
+
+async function reload(){
+  try { STRUCTURE = await mnrFetch('/api/structure'); } catch (e) { return; }
+  const keepGrade = el('grade').value, keepSection = el('section').value;
+  el('grade').innerHTML = STRUCTURE.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  el('grade').value = keepGrade;
+  onGrade();
+  if ([...el('section').options].some(o => o.value === keepSection)) el('section').value = keepSection;
+  renderTools();
+  await load();
+}
+
 async function init(){
   try{const r=await fetch('/api/structure');STRUCTURE=r.ok?await r.json():[];}catch(e){STRUCTURE=[];}
   if(!Array.isArray(STRUCTURE))STRUCTURE=[];
@@ -321,5 +421,4 @@ async function init(){
 window.__mnrManualLoader=true;
 init().finally(()=>window.__mnrHideLoader&&window.__mnrHideLoader());
 </script>
-</body>
-</html>
+{% endblock %}

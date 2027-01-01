@@ -1,12 +1,6 @@
-<!DOCTYPE html>
-{% import 'macros.html' as ui %}
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>تسجيل الطلبة — المنارة</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='mnr-shell.css') }}">
+{% extends 'base.html' %}
+{% block title %}تسجيل الطلبة{% endblock %}
+{% block head %}
 <style>
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:10px}
 .scard{border:1px solid #E6E8EE;border-radius:12px;padding:12px 13px;background:#fff;position:relative}
@@ -22,20 +16,13 @@
 .search input{height:36px;font-size:13px;padding-inline-start:34px}
 .search svg{position:absolute;inset-inline-start:11px;top:9px;width:17px;height:17px;color:#8A93A3;stroke-width:2}
 </style>
-</head>
-<body>
-{{ ui.loader() }}
-<div class="app">
-  {{ ui.sidenav('students', username, school) }}
-  <div class="main">
-    <header class="top">
-      <div><div class="crumb">ارفع كشف الشعبة بأرقام الطلبة — أو الصق الأسماء وتُولَّد الأرقام تلقائيًا</div><h1>تسجيل الطلبة</h1></div>
-      <div class="spacer"></div>
-      <span class="toast" id="toast"></span>
-    </header>
-
-    <div class="body">
-      <div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
+{% endblock %}
+{% block crumb %}ارفع كشف الشعبة بأرقام الطلبة — أو الصق الأسماء وتُولَّد الأرقام تلقائيًا{% endblock %}
+{% block heading %}تسجيل الطلبة{% endblock %}
+{% block actions %}
+{% endblock %}
+{% block body %}
+<div id="noGrades" class="card" style="display:none;text-align:center;padding:40px">
         <div style="font-weight:600;font-size:16px;margin-bottom:6px">لا توجد صفوف بعد</div>
         <p class="muted" style="margin-bottom:18px">هيّئ صفوفك وشُعبك أولًا، ثم عُد لتسجيل الطلبة.</p>
         <a class="btn" style="display:inline-flex" href="{{ url_for('setup_page') }}">إعداد الصفوف</a>
@@ -78,7 +65,7 @@
           <div style="display:flex;gap:10px;align-items:end;margin-top:13px;flex-wrap:wrap">
             <button class="btn" onclick="addNames()">تسجيل الأسماء</button>
             <span class="muted" style="margin:0 4px;align-self:center">أو</span>
-            <div style="max-width:150px"><label>عدد بدون أسماء</label><input type="number" id="count" min="1" max="200" placeholder="24"></div>
+            <div style="max-width:150px"><label>أضف عددًا وسمّهم لاحقًا</label><input type="number" id="count" min="1" max="200" placeholder="24"></div>
             <button class="btn ghost" onclick="addCount()">توليد أرقام فقط</button>
           </div>
         </div>
@@ -105,17 +92,17 @@
           لرفع أسئلة أي أداة قياس ثم تشغيل الاختبار للشعبة في الوقت الذي تحدّده.
         </div>
       </div>
-    </div>
-  </div>
-</div>
-
+{% endblock %}
+{% block scripts %}
 <script>
 const el=id=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let STRUCTURE=[],ROSTER=[],FILE=null;
 
-function toast(m,ok=true){const t=el('toast');t.className='toast '+(ok?'ok':'err');t.textContent=m;setTimeout(()=>t.className='toast',4200);}
+/* The old toast was a small span in the page header. A teacher saving at the
+   bottom of a long roster never saw it. flash() is fixed above the thumb. */
+function toast(m, ok = true){ flash(m, ok ? 'ok' : 'err'); }
 function curSid(){return el('section').value;}
 function steps(){
   el('st1').className='step'+(curSid()?' done':'');
@@ -141,14 +128,15 @@ async function load(){
 }
 function draw(){
   const q=(el('q').value||'').trim().toLowerCase();
-  const list=q?ROSTER.filter(s=>s.name.toLowerCase().includes(q)||s.code.toLowerCase().includes(q)):ROSTER;
+  const list=q?ROSTER.filter(s=>s.name.toLowerCase().includes(q)||s.code.toLowerCase().includes(q)||(s.sid||'').toLowerCase().includes(q)):ROSTER;
   el('cnt').textContent=ROSTER.length;
   el('listEmpty').style.display=list.length?'none':'block';
   el('listEmpty').textContent=ROSTER.length?'لا نتائج لهذا البحث.':'لا طلبة في هذه الشعبة بعد — ارفع الكشف أو الصق الأسماء بالأعلى.';
   el('list').innerHTML=list.map(s=>`
     <div class="scard ${s.active?'':'off'}">
       <div class="nm" title="${esc(s.name)}">${esc(s.name)}</div>
-      <div class="bot"><span class="code">${esc(s.code)}</span><span class="seat">${s.seat_no??''}</span></div>
+      <div class="bot"><span class="code">${esc(s.sid||'—')}</span><span class="seat">${s.seat_no??''}</span></div>
+      <div class="bot" style="margin-top:5px"><span class="muted" style="font-size:11px">رمز الدخول</span><span class="code" style="font-size:11px;opacity:.75">${esc(s.code)}</span></div>
       <div class="acts noprint">
         <button class="linkbtn" onclick="newCode(${s.id})">رقم جديد</button>
         <button class="linkbtn" onclick="rename(${s.id})">تعديل</button>
@@ -281,5 +269,4 @@ async function init(){
 window.__mnrManualLoader=true;
 init().finally(()=>window.__mnrHideLoader&&window.__mnrHideLoader());
 </script>
-</body>
-</html>
+{% endblock %}

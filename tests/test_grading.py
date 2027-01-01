@@ -82,9 +82,22 @@ by = {s["id"]: s for s in d["students"]}
 assert by[ids[0]]["score"] == 7 and by[ids[0]]["source"] == "teacher"
 print(f" {by[ids[0]]['score']} from '{by[ids[0]]['source']}'")
 
-section("older anonymous scores stay in analytics but out of the named table")
-ok(t.post(f"/api/sections/{sec['id']}/tools/{activity['id']}/scores",
-          json={"scores": "10 11 12"}), "anon")
+section("marks can no longer be recorded without a student")
+gone = t.post(f"/api/sections/{sec['id']}/tools/{activity['id']}/scores",
+              json={"scores": "10 11 12"})
+assert gone.status_code == 410, gone.status_code
+assert "/grading" in gone.get_json()["where"]
+print(" the anonymous paste endpoint answers 410 and points at the roster")
+
+section("rows left by the old paste path stay in analytics, out of the named table")
+# They can only exist from before that path was removed, so write them directly.
+with A.app.app_context():
+    for v in (10, 11, 12):
+        A.db.session.add(A.ScoreEntry(
+            section_id=sec["id"], tool_id=activity["id"], score=v,
+            max_score=activity["max_score"],
+            percentage=round(v / activity["max_score"] * 100, 2)))
+    A.db.session.commit()
 d = ok(t.get(ROSTER), "anon view")
 assert d["anonymous_scores"] == 3 and d["marked"] == 4
 sc = ok(t.get(f"/api/sections/{sec['id']}/tools/{activity['id']}/scores"), "sc")

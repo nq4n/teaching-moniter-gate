@@ -1,0 +1,423 @@
+{% extends 'base.html' %}
+{% block title %}تقدّم الطلبة{% endblock %}
+{% block head %}
+<style>
+/* ── who needs attention: the first thing on the page, because it is the
+     only thing here that asks the teacher to do something ── */
+.watch{display:flex;flex-direction:column;gap:8px}
+.wrow{display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:var(--r-md);
+  border:1px solid #F3D4D4;background:#FEF9F9;flex-wrap:wrap}
+.wrow.late{border-color:#F0DDBD;background:#FFFBF2}
+.wrow .nm{font-weight:600;font-size:14.5px}
+.wrow .why{font-size:12.5px;color:var(--ink-3);line-height:1.7}
+.wrow .sp{margin-inline-start:auto}
+.wrow .big{font-size:19px;font-weight:700;direction:ltr;font-variant-numeric:tabular-nums}
+
+/* ── the roster, one line per student ── */
+.plist{display:flex;flex-direction:column;gap:7px}
+.prow{border:1px solid var(--line);border-radius:var(--r-md);background:var(--card);overflow:hidden}
+.phead{display:grid;grid-template-columns:auto 1fr auto minmax(86px,auto);align-items:center;gap:12px;
+  padding:11px 14px;cursor:pointer;min-height:var(--tap);width:100%;background:none;border:none;
+  font:inherit;text-align:start;color:inherit}
+.phead:hover{background:var(--sunk)}
+.phead .who{min-width:0}
+.phead .nm{font-weight:600;font-size:14.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.phead .sub{font-size:11.5px;color:var(--ink-4);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap}
+.phead .tot{text-align:end;direction:ltr;font-variant-numeric:tabular-nums}
+.phead .tot b{font-size:17px;font-weight:700;display:block;line-height:1.2}
+.phead .tot i{font-size:11px;color:var(--ink-4);font-style:normal}
+.phead .band{display:inline-flex;align-items:center;justify-content:center;width:100%}
+.phead .caret{width:9px;height:9px;border-inline-end:2px solid var(--ink-4);
+  border-block-end:2px solid var(--ink-4);transform:rotate(45deg);transition:transform .15s;flex:0 0 9px}
+.prow.open .caret{transform:rotate(-135deg)}
+.prow .detail{display:none;border-top:1px solid var(--line-soft);padding:14px}
+.prow.open .detail{display:block}
+
+/* a student's term, tool by tool */
+.tl{display:flex;flex-direction:column;gap:7px}
+.tl .t{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;
+  padding:9px 11px;border-radius:var(--r-sm);background:var(--sunk);border:1px solid var(--line-soft)}
+.tl .t.none{opacity:.65;background:transparent;border-style:dashed}
+.tl .tn{font-size:13px;font-weight:600;min-width:0}
+.tl .td{font-size:11px;color:var(--ink-4);margin-top:2px}
+.tl .tv{direction:ltr;font-variant-numeric:tabular-nums;font-size:14px;font-weight:700;white-space:nowrap}
+.tl .tc{font-size:11px;color:var(--ink-4);direction:ltr;white-space:nowrap}
+
+/* the running bar: what is banked out of the whole term */
+.bank{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.bank .bar{flex:1;min-width:160px;height:12px;border-radius:999px;background:#EEF0F5;overflow:hidden;display:flex}
+.bank .bar i{display:block;height:100%}
+.bank .bar i.got{background:linear-gradient(90deg,var(--brand),var(--advanced))}
+.bank .n{font-size:13px;color:var(--ink-3)}
+.bank .n b{color:var(--ink);font-size:15px}
+
+.dist{display:flex;flex-direction:column;gap:13px;margin-top:12px}
+.drow .l{display:flex;align-items:center;justify-content:space-between;font-size:13px;margin-bottom:5px}
+.drow .l .v{color:var(--ink-3);direction:ltr}
+.drow .l .v b{color:var(--ink)}
+.dbar{height:10px;border-radius:999px;background:var(--line-soft);overflow:hidden}
+.dbar i{display:block;height:100%;border-radius:999px}
+
+.sortbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:13px}
+.warnbox{font-size:12.5px;color:#8A5B11;background:#FFF9EC;border:1px solid #F3E4C4;
+  border-radius:var(--r);padding:11px 14px;line-height:1.8;margin-bottom:14px}
+.warnbox a{color:var(--brand);font-weight:600}
+@media(max-width:899px){
+  .phead{grid-template-columns:1fr auto minmax(72px,auto);gap:9px;padding:10px 12px}
+  .phead .caret{display:none}
+  .phead .seatcol{display:none}
+  .tl .t{grid-template-columns:1fr auto}
+  .tl .tc{grid-column:1/-1;margin-top:-2px}
+}
+
+/* نقل الدرجات إلى منصة الوزارة */
+.modal{position:fixed;inset:0;background:rgba(14,17,24,.55);z-index:400;
+  display:none;align-items:flex-start;justify-content:center;padding:24px 16px;overflow:auto}
+.modal.on{display:flex}
+.modal .sheet{background:var(--card);border-radius:var(--r-lg);max-width:680px;width:100%;
+  padding:22px;box-shadow:0 24px 60px rgba(14,17,24,.28)}
+.steps{counter-reset:s;display:flex;flex-direction:column;gap:14px;margin:16px 0}
+.steps li{counter-increment:s;list-style:none;display:flex;gap:12px;align-items:flex-start;
+  font-size:13.5px;line-height:1.85}
+.steps li::before{content:counter(s);flex:0 0 25px;height:25px;border-radius:50%;
+  background:var(--brand-soft);color:var(--brand);font-weight:700;font-size:12.5px;
+  display:flex;align-items:center;justify-content:center;margin-top:2px}
+.jsbox{font-family:ui-monospace,Menlo,monospace;font-size:11px;direction:ltr;text-align:left;
+  background:var(--sunk);border:1px solid var(--line);border-radius:var(--r-sm);
+  padding:11px;max-height:92px;overflow:auto;word-break:break-all;color:var(--ink-3);
+  white-space:pre-wrap;margin-top:7px}
+.gap{border:1px solid #F0DDBD;background:#FFFBF2;border-radius:var(--r-md);
+  padding:12px 14px;font-size:12.5px;color:#8A5B11;line-height:1.85;margin-bottom:12px}
+.gap b{display:block;margin-bottom:4px;color:#6E480D}
+.gap ul{margin:5px 0 0;padding-inline-start:19px}
+</style>
+{% endblock %}
+{% block crumb %}درجة كل طالب في كل أداة، ومجموعه حتى الآن{% endblock %}
+{% block heading %}تقدّم الطلبة{% endblock %}
+{% block actions %}
+<a class="btn ghost" href="{{ url_for('grading_page') }}">رصد الدرجات</a>
+{% endblock %}
+{% block body %}
+<div id="noGrades" class="card empty" style="display:none">
+  <h2>لا توجد صفوف بعد</h2>
+  <p>هيّئ صفوفك وشُعبك وسجّل الطلبة، ثم ارصد درجة أداة واحدة على الأقل ليظهر التقدّم هنا.</p>
+  <a class="btn" style="display:inline-flex" href="{{ url_for('setup_page') }}">إعداد الصفوف</a>
+</div>
+
+<div id="wrap" style="display:none;flex-direction:column;gap:20px">
+  <div class="card">
+    <div class="hd"><h3>اختر الشعبة</h3></div>
+    <div class="pickers" style="margin-top:14px">
+      <div><label for="grade">الصف</label><select id="grade" onchange="onGrade()"></select></div>
+      <div><label for="section">الشعبة</label><select id="section" onchange="load()"></select></div>
+    </div>
+  </div>
+
+  <div class="card" id="noStudents" style="display:none;text-align:center;padding:36px">
+    <div style="font-weight:600;font-size:15px;margin-bottom:6px">لا طلبة في هذه الشعبة</div>
+    <p class="muted" style="margin-bottom:16px">سجّل طلبة الشعبة أولًا.</p>
+    <a class="btn" style="display:inline-flex" href="{{ url_for('students_page') }}">تسجيل الطلبة</a>
+  </div>
+
+  <div id="watchCard" class="card" style="display:none">
+    <div class="hd"><h3>يحتاجون متابعة</h3><span class="spacer"></span>
+      <span class="muted" id="watchCount"></span></div>
+    <p class="lead">الطلبة الذين نزل مستواهم عن ٥٥٪ فيما رُصد لهم.</p>
+    <div class="watch" id="watch"></div>
+  </div>
+
+  <div id="gapCard" class="card" style="display:none">
+    <div class="hd"><h3>درجات لم تُرصد</h3><span class="spacer"></span>
+      <span class="muted" id="gapCount"></span></div>
+    <p class="lead">أدوات مضى موعد تطبيقها ولم تُرصد درجتها لهؤلاء الطلبة.</p>
+    <div class="watch" id="gaps"></div>
+  </div>
+
+  <div class="card" id="classCard" style="display:none">
+    <div class="hd"><h3 id="classTitle">الشعبة</h3><span class="spacer"></span>
+      <span class="pill" id="classAvg"></span></div>
+    <div id="totalWarn"></div>
+    <div class="bank">
+      <span class="n">طُبّق <b id="appliedN">0</b> من <span id="toolsN">0</span> أداة</span>
+      <span class="bar"><i class="got" id="appliedBar" style="width:0%"></i></span>
+    </div>
+    <div class="dist" id="dist"></div>
+  </div>
+
+  <div class="card" id="rosterCard" style="display:none">
+    <div class="hd"><h3>كل الطلبة</h3><span class="spacer"></span>
+      <button class="btn ghost sm" onclick="openMoe()">تعبئة منصة الوزارة</button>
+      <a class="btn ghost sm" id="xlsx" href="#">تصدير Excel</a></div>
+    <p class="lead">اضغط على اسم الطالب لترى درجاته أداةً أداة ومقارنتها بمتوسط الشعبة.</p>
+    <div class="sortbar">
+      <label style="margin:0">الترتيب</label>
+      <select class="sel" id="sort" onchange="renderRoster()">
+        <option value="seat">حسب الكشف</option>
+        <option value="low">الأدنى أولًا</option>
+        <option value="high">الأعلى أولًا</option>
+        <option value="missing">الأكثر درجاتٍ ناقصة</option>
+        <option value="name">حسب الاسم</option>
+      </select>
+    </div>
+    <div class="plist" id="roster"></div>
+  </div>
+</div>
+
+<div class="modal" id="moe"><div class="sheet" id="moeBody"></div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const el = id => document.getElementById(id);
+const esc = escapeHtml;
+let STRUCTURE = [], DATA = null;
+
+function bandClass(b){
+  return b === 'متقدّم' ? 'a' : b === 'متمكّن' ? 'b' : b === 'قيد التطوّر' ? 'c' : 'd';
+}
+function bandColor(b){
+  return b === 'متقدّم' ? '#0F9488' : b === 'متمكّن' ? '#2D5BFF'
+       : b === 'قيد التطوّر' ? '#7A5AF8' : '#D9822B';
+}
+
+function onGrade(){
+  const g = STRUCTURE.find(x => x.id == el('grade').value);
+  el('section').innerHTML = (g && g.sections || [])
+    .map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')
+    || '<option value="">— لا شُعب —</option>';
+  load();
+}
+
+async function load(){
+  const sid = el('section').value;
+  if (!sid) return;
+  try {
+    DATA = await mnrFetch(`/api/sections/${sid}/progress`);
+  } catch (e) {
+    flash(e.message, 'err'); return;
+  }
+  el('xlsx').href = `/api/sections/${sid}/progress.xlsx`;
+
+  const any = DATA.students.length > 0;
+  el('noStudents').style.display = any ? 'none' : 'block';
+  ['classCard','rosterCard'].forEach(id => el(id).style.display = any ? 'block' : 'none');
+  if (!any) ['watchCard','gapCard'].forEach(id => el(id).style.display = 'none');
+  if (!any) return;
+
+  renderClass();
+  renderWatch();
+  renderRoster();
+}
+
+function renderClass(){
+  const c = DATA.class;
+  el('classTitle').textContent = `${DATA.grade.name} — ${DATA.section.name}`;
+  el('classAvg').textContent = c.average != null
+    ? `متوسط الشعبة ${c.average}%` : 'لا درجات بعد';
+
+  const applied = DATA.tools.filter(t => t.marked > 0).length;
+  el('appliedN').textContent = applied;
+  el('toolsN').textContent = DATA.tools.length;
+  el('appliedBar').style.width = DATA.tools.length ? (applied / DATA.tools.length * 100) + '%' : '0%';
+
+  // The official marks of a grade are meant to add up to 100. When they do not,
+  // say so here rather than letting every total on the page be quietly wrong.
+  el('totalWarn').innerHTML = (c.full_total && Math.abs(c.full_total - 100) > 0.5)
+    ? `<div class="warnbox">مجموع درجات أدوات هذا الصف <b>${c.full_total}</b> وليس 100.
+        المجاميع أدناه محسوبة على هذا الأساس — راجع درجات الأدوات في
+        <a href="/grading">رصد الدرجات</a> إن لم يكن ذلك مقصودًا.</div>`
+    : '';
+
+  el('dist').innerHTML = c.distribution.map(d => `
+    <div class="drow">
+      <div class="l"><span>${esc(d.name)}</span>
+        <span class="v"><b>${d.pct}%</b> · ${d.count}</span></div>
+      <div class="dbar"><i style="width:${d.pct}%;background:${d.color}"></i></div>
+    </div>`).join('');
+}
+
+function renderWatch(){
+  // Falling behind — a teaching problem.
+  const low = DATA.students
+    .filter(s => s.percent != null && s.percent < 55)
+    .sort((a, b) => a.percent - b.percent);
+  el('watchCard').style.display = low.length ? 'block' : 'none';
+  el('watchCount').textContent = low.length ? `${low.length} طالبًا` : '';
+  el('watch').innerHTML = low.map(s => `
+    <div class="wrow">
+      <div>
+        <div class="nm">${esc(s.name)} <span class="code">${esc(s.sid || '')}</span></div>
+        <div class="why">${esc(s.band)} · حصّل ${s.earned} من ${s.full_total} درجة</div>
+      </div>
+      <span class="sp"></span>
+      <span class="big">${s.percent}%</span>
+    </div>`).join('');
+
+  // Marks not entered — a record-keeping problem, and a different fix.
+  const gaps = DATA.students
+    .filter(s => s.missing.length)
+    .sort((a, b) => b.missing.length - a.missing.length);
+  el('gapCard').style.display = gaps.length ? 'block' : 'none';
+  el('gapCount').textContent = gaps.length ? `${gaps.length} طالبًا` : '';
+  el('gaps').innerHTML = gaps.map(s => `
+    <div class="wrow late">
+      <div>
+        <div class="nm">${esc(s.name)} <span class="code">${esc(s.sid || '')}</span></div>
+        <div class="why">${s.missing.map(esc).join('، ')}</div>
+      </div>
+      <span class="sp"></span>
+      <a class="btn ghost sm" href="/grading">ارصدها</a>
+    </div>`).join('');
+}
+
+function renderRoster(){
+  const by = el('sort').value;
+  const rank = s => s.percent == null ? (by === 'low' ? 1e9 : -1) : s.percent;
+  const list = [...DATA.students].sort((a, b) =>
+      by === 'low'     ? rank(a) - rank(b)
+    : by === 'high'    ? rank(b) - rank(a)
+    : by === 'missing' ? b.missing.length - a.missing.length
+    : by === 'name'    ? a.name.localeCompare(b.name, 'ar')
+    : (a.seat_no || 0) - (b.seat_no || 0));
+
+  el('roster').innerHTML = list.map(s => `
+    <div class="prow" data-id="${s.id}">
+      <button class="phead" type="button" aria-expanded="false" onclick="toggle(this)">
+        <span class="caret"></span>
+        <span class="who">
+          <span class="nm">${esc(s.name)}${s.active ? '' : ' <span class="pill">موقوف</span>'}</span>
+          <span class="sub">
+            <span class="code">${esc(s.sid || '')}</span>
+            <span>${s.marked} من ${s.tools_total} أداة</span>
+            ${s.missing.length ? `<span style="color:#A8681B">ناقص ${s.missing.length}</span>` : ''}
+          </span>
+        </span>
+        <span class="tot">
+          <b>${s.earned}</b><i>من ${s.full_total}</i>
+        </span>
+        <span>${s.band ? `<span class="band ${bandClass(s.band)}"
+          style="background:${bandColor(s.band)}1A;color:${bandColor(s.band)}">${esc(s.band)}</span>` : '<span class="muted">—</span>'}</span>
+      </button>
+      <div class="detail">${detail(s)}</div>
+    </div>`).join('');
+}
+
+function detail(s){
+  const pct = s.full_total ? Math.round(s.earned / s.full_total * 100) : 0;
+  return `
+    <div class="bank">
+      <span class="n">حصّل <b>${s.earned}</b> من ${s.full_total} درجة للفصل</span>
+      <span class="bar"><i class="got" style="width:${pct}%"></i></span>
+      <span class="n">${s.percent != null
+        ? `مستواه فيما رُصد <b>${s.percent}%</b>` : 'لا درجات بعد'}</span>
+    </div>
+    <div class="tl">
+      ${s.marks.map(m => m.score == null ? `
+        <div class="t none">
+          <div><div class="tn">${esc(m.tool)}</div>
+            <div class="td">${m.date ? arDate(m.date) : 'لم يُحدَّد موعدها'} · من ${m.max_score}</div></div>
+          <div class="tv muted">—</div>
+          <div class="tc">${m.date && new Date(m.date) <= new Date() ? 'لم تُرصد' : 'لم تُطبَّق بعد'}</div>
+        </div>` : `
+        <div class="t">
+          <div><div class="tn">${esc(m.tool)}</div>
+            <div class="td">${m.date ? arDate(m.date) : ''} · ${esc(m.kind || '')}</div></div>
+          <div class="tv">${m.score} <span class="muted" style="font-weight:500">/ ${m.max_score}</span></div>
+          <div class="tc">${m.percentage}%${m.class_average != null
+            ? ` · الشعبة ${m.class_average}%` : ''}</div>
+        </div>`).join('')}
+    </div>`;
+}
+
+async function toggle(btn){
+  const row = btn.closest('.prow');
+  const open = row.classList.toggle('open');
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open) return;
+  // The class average per tool only comes back from the single-student call.
+  const s = DATA.students.find(x => x.id == row.dataset.id);
+  if (s && !s._full){
+    try {
+      const full = await mnrFetch(`/api/students/${s.id}/record`);
+      Object.assign(s, full, {_full: true});
+      row.querySelector('.detail').innerHTML = detail(s);
+    } catch (e) { /* the row already shows everything but the comparison */ }
+  }
+}
+
+
+/* ── نقل الدرجات إلى منصة الوزارة ────────────────────────────────────────
+   The ministry page has no import. A teacher retypes 27 marks per section,
+   and a mistyped mark is a wrong grade on a real record. This generates a
+   one-line command that fills the boxes from what is already recorded here.
+   It fills and stops — the teacher reads what landed and saves it. ──────── */
+async function openMoe(tool){
+  const sid = el('section').value;
+  if (!sid) return;
+  el('moe').classList.add('on');
+  el('moeBody').innerHTML = '<p class="muted">جارٍ التجهيز…</p>';
+  let d;
+  try { d = await mnrFetch(`/api/sections/${sid}/moe-fill${tool ? '?tool=' + tool : ''}`); }
+  catch (e) { el('moeBody').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+
+  const gaps = [];
+  if (d.blank.length) gaps.push(`<b>بلا درجة — لن تُعبّأ (${d.blank.length})</b><ul>${
+    d.blank.map(x => `<li>${esc(x.name)} <span class="code">${esc(x.sid||'')}</span> — ${esc(x.why)}</li>`).join('')}</ul>`);
+  if (d.duplicates.length) gaps.push(`<b>أسماء متطابقة بعد التطبيع — تخطّيتها</b>
+    <ul>${d.duplicates.map(x => `<li>${esc(x.name)} — ${x.students.map(esc).join('، ')}</li>`).join('')}</ul>
+    سمّهم بما يميّزهم في صفحة الطلبة، ثم أعد التوليد.`);
+
+  el('moeBody').innerHTML = `
+    <div class="hd"><h3>تعبئة منصة الوزارة</h3><span class="spacer"></span>
+      <button class="btn ghost sm" onclick="el('moe').classList.remove('on')">إغلاق</button></div>
+    <p class="lead">${esc(d.grade)} — ${esc(d.section)} · <b>${esc(d.scope)}</b> من ${d.out_of}
+      · جاهز <b>${d.ready}</b> من ${d.roster} طالبًا.</p>
+
+    <div style="margin:14px 0">
+      <label for="moeTool">الدرجة المنقولة</label>
+      <select class="sel" id="moeTool" onchange="openMoe(this.value||'')">
+        <option value="">مجموع الفصل — من ${d.out_of}</option>
+        ${d.tools.map(t => `<option value="${t.id}" ${String(t.id) === String(tool) ? 'selected' : ''}>${esc(t.name)} — من ${t.max_score}</option>`).join('')}
+      </select>
+    </div>
+
+    ${gaps.length ? `<div class="gap">${gaps.join('<hr style="border:none;border-top:1px solid #F0DDBD;margin:10px 0">')}</div>` : ''}
+
+    <ol class="steps">
+      <li>افتح صفحة إدخال الدرجات في منصة الوزارة، واختر الصف والشعبة والتقويم الصحيح.</li>
+      <li>انسخ الأمر بالزرّ أدناه.</li>
+      <li>في المنصة: اضغط <b>F12</b> ← <b>Console</b>، ألصق الأمر، ثم Enter.</li>
+      <li>تظهر رسالة بعدد ما عُبّئ وما لم ينطابق. <b>راجع الخانات ثم احفظ بنفسك</b> — الأمر لا يحفظ.</li>
+    </ol>
+
+    <button class="btn wide" onclick="copyMoe(this)">انسخ الأمر</button>
+    <div class="jsbox" id="moeJs">${esc(d.js.slice(0, 220))}…</div>
+    <p class="muted" style="margin-top:10px;font-size:12px">
+      يطابق بالاسم بعد تجاهل التشكيل والهمزات والتاء المربوطة وكلمة «بن».
+      إن اختلف اسم في المنصة عمّا عندك، سيُخبرك ولن يعبّئه.</p>`;
+  el('moeBody').dataset.js = d.js;
+}
+
+async function copyMoe(btn){
+  const js = el('moeBody').dataset.js || '';
+  try { await navigator.clipboard.writeText(js); }
+  catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = js; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  btn.textContent = 'نُسخ ✓';
+  flash('نُسخ الأمر — ألصقه في Console داخل منصة الوزارة');
+  setTimeout(() => btn.textContent = 'انسخ الأمر', 2500);
+}
+
+async function init(){
+  try { STRUCTURE = await mnrFetch('/api/structure'); } catch (e) { STRUCTURE = []; }
+  if (!STRUCTURE.length){ el('noGrades').style.display = 'block'; return; }
+  el('wrap').style.display = 'flex';
+  el('grade').innerHTML = STRUCTURE.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  onGrade();
+}
+window.__mnrManualLoader = true;
+init().finally(() => window.__mnrHideLoader && window.__mnrHideLoader());
+</script>
+{% endblock %}

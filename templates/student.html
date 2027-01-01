@@ -7,7 +7,7 @@
 <title>اختباراتي — المنارة</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='mnr.css') }}">
 <style>
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+@import url('/static/fonts.css');
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;background:#F4F5F8;color:#15171E;-webkit-font-smoothing:antialiased}
 a{text-decoration:none;color:inherit}
@@ -47,14 +47,22 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
 .opt{display:flex;align-items:center;gap:11px;border:1px solid #E6E8EE;border-radius:11px;padding:12px 14px;margin-bottom:8px;cursor:pointer;font-size:14.5px}
 .opt:hover{background:#FBFCFE}
 .opt.sel{border-color:#2D5BFF;background:#F5F8FF;font-weight:600}
-.opt input{width:auto;height:auto;margin:0;flex:0 0 auto}
+.opt input{margin:0;flex:0 0 auto}
 .timer{position:sticky;top:0;z-index:20;background:#15171E;color:#fff;border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:12px;font-size:14px;flex-wrap:wrap;margin-bottom:14px}
 .timer .left{margin-inline-start:auto;font-weight:700;font-size:19px;font-variant-numeric:tabular-nums;direction:ltr}
 .timer.low{background:#B42318}
 .result{text-align:center;padding:14px 0}
 .result .big{font-size:46px;font-weight:700;line-height:1.1}
 .result .band{font-size:15px;font-weight:600;color:#0C7266;margin-top:7px}
-.save{font-size:12px;color:#8A93A3}
+.save{font-size:12px;color:#8A93A3;display:inline-flex;align-items:center;gap:6px;
+  padding:3px 10px;border-radius:999px;transition:background .2s,color .2s}
+.save::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 7px}
+.save:empty{display:none}
+.save.ok{color:#0F766E;background:#E6F6F4}
+.save.warn{color:#9A5B08;background:#FFF4E2}
+.save.warn::before{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.save.warn::before{animation:none}}
 .tabs2{display:flex;background:#fff;border:1px solid #E6E8EE;border-radius:12px;overflow:hidden;margin-bottom:14px}
 .tabs2 button{flex:1;height:44px;border:none;background:#fff;font:inherit;font-size:14px;font-weight:600;color:#646D7E;cursor:pointer;border-inline-start:1px solid #E6E8EE}
 .tabs2 button:first-child{border-inline-start:none}
@@ -72,7 +80,45 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
 .bd{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
 .bd.a{background:#E2F5F2;color:#0C7266}.bd.b{background:#EEF2FF;color:#2D5BFF}
 .bd.c{background:#F3EEFF;color:#5B3FC4}.bd.d{background:#FFF6E6;color:#A8681B}
+
+/* ── وضع الاختبار المراقَب ── */
+.lockbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+  padding:11px 14px;margin-bottom:14px;border-radius:12px;
+  background:#FFF7E8;border:1px solid #F0DDBD;color:#8A5B11;font-size:13px;line-height:1.7}
+.lockbar:empty{display:none}
+.lockbar svg{width:17px;height:17px;stroke-width:1.9;flex:0 0 17px}
+.lockbar .cnt{margin-inline-start:auto;background:#FBE3E3;color:#A32C2C;
+  border-radius:999px;padding:3px 11px;font-size:12.5px;font-weight:700}
+body.noselect{-webkit-user-select:none;user-select:none}
+body.noselect input,body.noselect textarea{-webkit-user-select:text;user-select:text}
+
+/* ما يراه الطالب قبل أن يبدأ */
+.warnbefore{border:1px solid #F0DDBD;background:#FFFBF2;border-radius:12px;
+  padding:14px 16px;margin-bottom:14px;font-size:13px;color:#8A5B11;line-height:1.9}
+.warnbefore b{display:block;margin-bottom:5px;font-size:13.5px;color:#6E480D}
+.warnbefore ul{margin:7px 0 0;padding-inline-start:19px}
+
+input[type=checkbox],input[type=radio]{width:21px;height:21px;min-height:0;flex:0 0 21px;
+  margin:0;padding:0;accent-color:#2D5BFF;cursor:pointer}
+label:has(> input[type=checkbox]),label:has(> input[type=radio]){min-height:44px;
+  display:inline-flex;align-items:center;gap:9px;cursor:pointer}
+
+.recovered{font-size:13px;line-height:1.85;padding:12px 14px;border-radius:12px;margin-bottom:14px}
+.recovered.ok{background:#E6F6F4;color:#0F766E;border:1px solid #BFE6E1}
+.recovered.warn{background:#FFF4E2;color:#8A5B08;border:1px solid #F0DDBD}
+
+.install{display:block;width:100%;margin:0 0 14px;font-size:13.5px}
+/* `hidden` is display:none in the browser's own stylesheet, and an author rule
+   beats it — without this the install button shows on every device, including
+   the ones that can never install. */
+.install[hidden]{display:none}
 </style>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <meta name="theme-color" content="#15171E">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="المنارة">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
 </head>
 <body>
 <div class="bar">
@@ -95,7 +141,10 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
   </div>
 
   <!-- 2 — exam list -->
-  <div id="vList" style="display:none">
+  <button id="installBtn" class="btn ghost install" hidden onclick="installApp()">
+  ثبّت التطبيق على هذا الجهاز
+</button>
+<div id="vList" style="display:none">
     <div class="tabs2" id="tabs">
       <button id="tbE" class="on" onclick="tab('e')">اختباراتي</button>
       <button id="tbR" onclick="tab('r')">نتائجي</button>
@@ -129,6 +178,7 @@ input:focus,textarea:focus{outline:none;border-color:#2D5BFF;box-shadow:0 0 0 3p
       <span class="save" id="saveNote"></span>
       <span class="left" id="left">--:--</span>
     </div>
+    <div class="lockbar" id="lockBar" role="status" hidden></div>
     <div class="card">
       <div class="err" id="examErr"></div>
       <div id="questions"></div>
@@ -151,10 +201,19 @@ const el=id=>document.getElementById(id);
 const jreq=(p,b,m='POST')=>fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let PAPER=null,ANSWERS={},DEADLINE=null,TICK=null,SAVER=null,SUBMITTING=false;
+let ME_ID=null;
 
 function show(v){['vLogin','vList','vExam','vDone'].forEach(x=>el(x).style.display=x===v?(x==='vLogin'?'block':'block'):'none');}
 function err(id,m){const e=el(id);if(!m){e.className='err';e.textContent='';return;}e.className='err on';e.textContent=m;}
-function fmtDt(iso){if(!iso)return'';return new Date(iso).toLocaleString('ar',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}
+const AR_MONTHS=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+const AR_DAYS=['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function fmtDt(iso){
+  if(!iso)return'';
+  const d=new Date(iso);
+  const h=d.getHours(), m=String(d.getMinutes()).padStart(2,'0');
+  const ap=h<12?'ص':'م', h12=h%12||12;
+  return `${AR_DAYS[d.getDay()]} ${d.getDate()} ${AR_MONTHS[d.getMonth()]} · ${h12}:${m} ${ap}`;
+}
 
 async function login(){
   const code=el('code').value.trim();
@@ -201,7 +260,9 @@ async function refresh(){
   if(r.status===401){el('who').style.display='none';el('out').style.display='none';show('vLogin');el('code').focus();return;}
   const d=await r.json();
   el('who').style.display='block';el('out').style.display='inline-flex';
-  el('who').innerHTML=`<b>${esc(d.student.name)}</b>${esc(d.student.grade)} · ${esc(d.student.section)} · <span class="ltr">${esc(d.student.code)}</span>`;
+  ME_ID=d.student.id;
+  recoverPending();
+  el('who').innerHTML=`<b>${esc(d.student.name)}</b>${esc(d.student.grade)} · ${esc(d.student.section)} · <span class="ltr">${esc(d.student.sid||'')}</span>`;
   el('listLead').innerHTML=`الاختبارات التي شغّلها معلّمك لشعبتك. الاختبار يُفتح في وقته المحدّد ويُغلق تلقائيًا.`;
   const ex=d.exams||[];
   el('listEmpty').style.display=ex.length?'none':'block';
@@ -212,7 +273,8 @@ async function refresh(){
       if(e.show_score&&e.score!=null)pill+=` <span class="pill open">${e.score} / ${e.max_score}</span>`;
     }else if(e.phase==='open'){
       pill=`<span class="pill open">مفتوح الآن</span>`;
-      action=`<button class="btn go auto" onclick="start(${e.run_id})">${e.attempt_status==='in_progress'?'متابعة':'ابدأ'}</button>`;
+      action=`<button class="btn go auto" onclick="start(${e.run_id},${e.locked?'true':'false'},${e.max_violations||0})">${e.attempt_status==='in_progress'?'متابعة':'ابدأ'}</button>`;
+      if(e.locked)pill+=` <span class="pill warn">مراقَب</span>`;
     }else if(e.phase==='scheduled'){
       pill=`<span class="pill">يبدأ ${fmtDt(e.start_at)}</span>`;
     }else{
@@ -228,18 +290,38 @@ async function refresh(){
   if(el('tbR').className==='on')loadResults();
 }
 
-async function start(rid){
+async function start(rid, locked, maxV){
+  if(locked && !confirm(
+      'هذا اختبار مراقَب.\n\n'
+    + '• يُفتح بملء الشاشة.\n'
+    + '• إن خرجت من الصفحة أو بدّلت التطبيق، يُسجَّل ذلك ويراه معلّمك.\n'
+    + '• النسخ واللصق معطّلان.\n'
+    + (maxV ? `• بعد ${maxV} خروج، يُسلَّم اختبارك تلقائيًا كما هو.\n` : '')
+    + '\nهل تريد البدء؟')) return;
   err('examErr','');
   const r=await jreq(`/api/student/runs/${rid}`,{});
   const d=await r.json().catch(()=>({}));
   if(!r.ok){err('listErr',d.error||'تعذّر فتح الاختبار');setTimeout(()=>err('listErr',''),5000);return;}
   PAPER=d;ANSWERS={};
   (d.questions||[]).forEach(q=>{if(q.saved!=null)ANSWERS[q.id]=q.saved;});
+  // Anything still on this device was typed after the server last heard from
+  // us — the wifi went down in between — so it wins over the server's copy.
+  VAULT=vaultKey(d.run_id,ME_ID); vaultRead_runId=d.run_id;
+  const held=vaultRead(d.run_id,ME_ID);
+  if(held&&held.answers){
+    Object.assign(ANSWERS,held.answers);
+    PENDING=!!held.pendingSubmit;
+    if(PENDING){ flash && 0; }
+  }
+  SYNCED=!held;
   el('examName').textContent=`${d.tool} — ${d.total_points} نقطة`;
   el('questions').innerHTML=(d.questions||[]).map((q,i)=>render(q,i)).join('');
   DEADLINE=d.deadline?new Date(d.deadline).getTime()-(new Date(d.now).getTime()-Date.now()):null;
   show('vExam');startClock();
+  if(d.locked)await enterLock(d);
   SAVER=setInterval(save,15000);
+  startFlusher(); paintState();
+  if(PENDING) flush();   // a hand-in that never made it out last time
   window.scrollTo(0,0);
 }
 
@@ -259,22 +341,213 @@ function render(q,i){
       </label>`).join('')}</div>`;
   }
   return `<div class="q">${head}<textarea rows="3" placeholder="اكتب إجابتك…"
-    oninput="ANSWERS[${q.id}]=this.value">${esc(ANSWERS[q.id]||'')}</textarea></div>`;
+    oninput="ANSWERS[${q.id}]=this.value;SYNCED=false;vaultWrite()">${esc(ANSWERS[q.id]||'')}</textarea></div>`;
 }
 function pick(qid,v,node){
   ANSWERS[qid]=v;
   node.parentNode.querySelectorAll('.opt').forEach(o=>o.classList.remove('sel'));
   node.classList.add('sel');
+  SYNCED=false; vaultWrite(); paintState();   // the device first, network later
 }
 
-async function save(){
-  if(!PAPER||SUBMITTING)return;
-  try{
-    const r=await jreq(`/api/student/runs/${PAPER.run_id}/save`,{answers:ANSWERS});
-    el('saveNote').textContent=r.ok?'حُفظت الإجابات':'';
-    setTimeout(()=>{el('saveNote').textContent='';},2500);
-  }catch(e){}
+/* ── الحفظ المحلّي ثم الإرسال عند عودة الشبكة ──────────────────────────────
+   The wifi in a school lab drops. When it does mid-exam, nothing a student
+   has typed may be lost: the answer goes into the device's own storage the
+   moment they touch it, with no network involved, and the browser keeps
+   trying to hand it to the server in the background until it succeeds.
+
+   The student is told which of the two states they are in, because a page
+   that says nothing while the wifi is down is a page a student abandons.
+   ──────────────────────────────────────────────────────────────────────── */
+let VAULT = null, PENDING = false, FLUSHING = false, SYNCED = true, FLUSHER = null;
+
+function vaultKey(runId, studentId){ return `mnr.exam.${runId}.${studentId}`; }
+
+function vaultWrite(extra){
+  if (!VAULT) return;
+  try {
+    localStorage.setItem(VAULT, JSON.stringify(Object.assign({
+      run_id: PAPER ? PAPER.run_id : null,
+      answers: ANSWERS,
+      at: new Date().toISOString(),
+      pendingSubmit: PENDING,
+    }, extra || {})));
+  } catch (e) {
+    // Storage full or blocked (private browsing). The exam still works while
+    // the network holds; say so rather than pretend everything is saved.
+    netNote('تعذّر الحفظ على الجهاز — لا تغلق الصفحة', 'warn');
+  }
 }
+
+function vaultRead(runId, studentId){
+  try { return JSON.parse(localStorage.getItem(vaultKey(runId, studentId)) || 'null'); }
+  catch (e) { return null; }
+}
+
+function vaultClear(){
+  if (VAULT) { try { localStorage.removeItem(VAULT); } catch (e) {} }
+  VAULT = null; PENDING = false; SYNCED = true;
+}
+
+function netNote(text, kind){
+  const n = el('saveNote');
+  if (!n) return;
+  n.textContent = text || '';
+  n.className = 'save' + (kind ? ' ' + kind : '');
+}
+
+function paintState(){
+  if (PENDING) netNote('سُلّم — بانتظار الشبكة لإرساله', 'warn');
+  else if (!navigator.onLine) netNote('لا اتصال — إجاباتك محفوظة على جهازك', 'warn');
+  else if (!SYNCED) netNote('جارٍ الإرسال…', '');
+  else netNote('محفوظ', 'ok');
+}
+
+/* Hand whatever is queued to the server. Safe to call at any time: it never
+   throws, and a failure just leaves the queue where it is. */
+async function flush(){
+  if (!VAULT || FLUSHING) return;
+  const runId = PAPER ? PAPER.run_id : (vaultRead_runId || null);
+  if (!runId) return;
+  FLUSHING = true;
+  try {
+    if (PENDING) {
+      const v = vaultRead(runId, ME_ID) || {};
+      const r = await jreq(`/api/student/runs/${runId}/submit`,
+                           {answers: ANSWERS, offline_at: v.submittedAt || v.at});
+      const d = await r.json().catch(() => ({}));
+      if (r.ok || r.status === 409) {       // 409 = already in, also a success
+        PENDING = false; SYNCED = true;
+        vaultClear();
+        showResult(d);
+      }
+    } else {
+      const r = await jreq(`/api/student/runs/${runId}/save`, {answers: ANSWERS});
+      if (r.ok) { SYNCED = true; vaultWrite(); }
+    }
+  } catch (e) {
+    // offline, or the laptop is asleep — keep the queue and try again
+  } finally {
+    FLUSHING = false;
+    paintState();
+  }
+}
+let vaultRead_runId = null;
+
+async function save(){
+  if (!PAPER || SUBMITTING) return;
+  SYNCED = false;
+  vaultWrite();          // the device first, always, and without awaiting
+  paintState();
+  await flush();
+}
+
+function startFlusher(){
+  stopFlusher();
+  FLUSHER = setInterval(flush, 20000);
+  window.addEventListener('online', onNet);
+  window.addEventListener('offline', onNet);
+}
+function stopFlusher(){
+  if (FLUSHER) clearInterval(FLUSHER);
+  FLUSHER = null;
+  window.removeEventListener('online', onNet);
+  window.removeEventListener('offline', onNet);
+}
+function onNet(){ paintState(); if (navigator.onLine) flush(); }
+
+/* ── استرجاع ما لم يُرسل ───────────────────────────────────────────────────
+   A hand-in queued on the device is worthless if it only goes out when the
+   student happens to reopen that same paper. The wifi came back while the
+   tab was closed; the laptop was asleep; the student went home. So on every
+   load, as soon as we know who is signed in, anything this device is still
+   holding for them is sent — without being asked, and whatever page they
+   are looking at.
+   ──────────────────────────────────────────────────────────────────────── */
+async function recoverPending(){
+  if (!ME_ID || !navigator.onLine) return;
+  const mine = Object.keys(localStorage)
+    .filter(k => k.startsWith('mnr.exam.') && k.endsWith('.' + ME_ID));
+  if (!mine.length) return;
+
+  let sent = 0, stuck = 0;
+  for (const key of mine) {
+    let v;
+    try { v = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { v = null; }
+    const runId = v && v.run_id;
+    if (!v || !runId) { localStorage.removeItem(key); continue; }
+    try {
+      const path = v.pendingSubmit ? 'submit' : 'save';
+      const r = await jreq(`/api/student/runs/${runId}/${path}`,
+        {answers: v.answers || {}, offline_at: v.submittedAt || v.at});
+      if (r.ok || r.status === 409) { localStorage.removeItem(key); if (v.pendingSubmit) sent++; }
+      else if (r.status === 423 || r.status === 404) {
+        // The exam is gone or long closed; keep nothing the server will never take.
+        localStorage.removeItem(key); stuck++;
+      } else { stuck++; }
+    } catch (e) { stuck++; }       // still offline — leave it for the next try
+  }
+  if (sent) banner(`أُرسل اختبار كنت قد سلّمته بلا اتصال. وصل معلّمك الآن.`, 'ok');
+  else if (stuck) banner('لديك إجابات محفوظة على هذا الجهاز لم تُرسل بعد — سترسل تلقائيًا.', 'warn');
+}
+
+function banner(text, kind){
+  let b = el('recovered');
+  if (!b) {
+    b = document.createElement('div');
+    b.id = 'recovered';
+    b.setAttribute('role', 'status');
+    const host = el('vList') || document.body;
+    host.insertBefore(b, host.firstChild);
+  }
+  b.className = 'recovered ' + (kind || '');
+  b.textContent = text;
+}
+
+/* keep trying for as long as the page is open, even outside an exam */
+setInterval(() => { if (navigator.onLine) recoverPending(); }, 30000);
+window.addEventListener('online', recoverPending);
+
+/* ── تثبيت التطبيق على الجهاز ───────────────────────────────────────────────
+   After the first visit the page lives on the device, so a student whose wifi
+   is down can still open it and start. Without this they wait on the school's
+   connection for the page itself, and when it is down they cannot sit the
+   exam at all.
+   ──────────────────────────────────────────────────────────────────────── */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/static/sw.js').catch(() => {
+      // Registration needs HTTPS or localhost. On a school LAN over plain
+      // http the browser refuses it; everything else still works, so this is
+      // not worth an error in front of a student.
+    });
+  });
+}
+
+let INSTALL = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  INSTALL = e;
+  const b = el('installBtn');
+  if (b) b.hidden = false;
+});
+
+async function installApp(){
+  if (!INSTALL) return;
+  INSTALL.prompt();
+  const { outcome } = await INSTALL.userChoice;
+  INSTALL = null;
+  const b = el('installBtn');
+  if (b) b.hidden = true;
+  if (outcome === 'accepted') flashInstalled();
+}
+
+function flashInstalled(){
+  banner('ثُبّت التطبيق على جهازك. افتحه من الأيقونة في المرة القادمة — '
+       + 'يفتح حتى لو كانت الشبكة ضعيفة.', 'ok');
+}
+
+window.addEventListener('appinstalled', flashInstalled);
 
 function startClock(){
   stopClock();
@@ -290,27 +563,140 @@ function startClock(){
 }
 function stopClock(){if(TICK)clearInterval(TICK);if(SAVER)clearInterval(SAVER);TICK=SAVER=null;}
 
+
+/* ── وضع الاختبار المراقَب ───────────────────────────────────────────────
+   This watches ONE browser tab. It cannot see a second phone, a book, or the
+   student next to them. It records what this tab saw so the teacher has
+   something specific to ask about — "you left the exam for 4 minutes" beats
+   a suspicion. The student is told, before they start, exactly what is
+   recorded: a watched exam that hides its watching is a trap, and a student
+   who gets flagged without warning has a fair complaint.
+   ──────────────────────────────────────────────────────────────────────── */
+let LOCK = null;
+
+function lockBanner(){
+  const n = LOCK.count, max = LOCK.max;
+  el('lockBar').innerHTML = `
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 1 9 9c0 4-3 7.5-9 9-6-1.5-9-5-9-9a9 9 0 0 1 9-9z"/><path d="M12 8v4M12 16h.01"/></svg>
+    <span>اختبار مراقَب — الخروج من الصفحة يُسجَّل${max ? ` · يُسلَّم تلقائيًا بعد ${max}` : ''}</span>
+    ${n ? `<b class="cnt">خروج مسجَّل: ${n}${max ? ` من ${max}` : ''}</b>` : ''}`;
+  el('lockBar').hidden = false;
+}
+
+async function flagLeave(kind){
+  if (!LOCK || !PAPER || SUBMITTING) return;
+  const now = Date.now();
+  if (now - LOCK.last < 1200) return;      // one event per leave, not per flicker
+  LOCK.last = now;
+  LOCK.count++;
+  lockBanner();
+  try {
+    const r = await jreq(`/api/student/runs/${PAPER.run_id}/violation`, {kind});
+    const d = await r.json().catch(() => ({}));
+    if (d.count) { LOCK.count = d.count; lockBanner(); }
+    if (d.submitted){
+      stopClock();
+      el('result').innerHTML = `<div class="big" style="font-size:30px">سُلّم الاختبار</div>
+        <div class="lead" style="margin:10px 0 0">غادرت صفحة الاختبار ${d.count} مرات،
+          وهو الحدّ الذي ضبطه معلّمك. سُلّمت إجاباتك كما هي.</div>`;
+      PAPER = null; show('vDone'); window.scrollTo(0, 0);
+    }
+  } catch (e) { /* offline: the count still shows locally, and resyncs on the next event */ }
+}
+
+async function enterLock(paper){
+  LOCK = {count: paper.violations || 0, max: paper.max_violations || 0, last: 0};
+  lockBanner();
+  try { await document.documentElement.requestFullscreen({navigationUI: 'hide'}); }
+  catch (e) { /* refused or unsupported — the exam still runs, and leaving is still logged */ }
+
+  document.addEventListener('visibilitychange', onHidden);
+  window.addEventListener('blur', onBlur);
+  document.addEventListener('fullscreenchange', onFs);
+  ['copy', 'paste', 'cut', 'contextmenu'].forEach(ev =>
+    document.addEventListener(ev, onBlocked));
+  document.body.classList.add('noselect');
+}
+
+function exitLock(){
+  if (!LOCK) return;
+  document.removeEventListener('visibilitychange', onHidden);
+  window.removeEventListener('blur', onBlur);
+  document.removeEventListener('fullscreenchange', onFs);
+  ['copy', 'paste', 'cut', 'contextmenu'].forEach(ev =>
+    document.removeEventListener(ev, onBlocked));
+  document.body.classList.remove('noselect');
+  el('lockBar').hidden = true;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  LOCK = null;
+}
+
+function onHidden(){ if (document.hidden) flagLeave('hidden'); }
+function onBlur(){ flagLeave('blur'); }
+function onFs(){ if (!document.fullscreenElement && LOCK) flagLeave('fullscreen'); }
+function onBlocked(e){
+  e.preventDefault();
+  flagLeave(e.type === 'contextmenu' ? 'contextmenu' : e.type === 'paste' ? 'paste' : 'copy');
+}
+
 async function submitExam(auto){
   if(!PAPER||SUBMITTING)return;
   const total=(PAPER.questions||[]).length;
   const done=(PAPER.questions||[]).filter(q=>ANSWERS[q.id]!=null&&ANSWERS[q.id]!=='').length;
   if(!auto&&done<total&&!confirm(`أجبت عن ${done} من ${total} سؤالًا. هل تريد التسليم الآن؟`))return;
-  SUBMITTING=true;el('submitBtn').disabled=true;stopClock();
-  const r=await jreq(`/api/student/runs/${PAPER.run_id}/submit`,{answers:ANSWERS});
-  const d=await r.json().catch(()=>({}));
-  SUBMITTING=false;el('submitBtn').disabled=false;
-  if(!r.ok){err('examErr',d.error||'تعذّر التسليم — حاول مرة أخرى');return;}
-  if(d.score!=null){
-    el('result').innerHTML=`<div class="lead" style="margin:0">درجتك في ${esc(PAPER.tool)}</div>
+
+  SUBMITTING=true; el('submitBtn').disabled=true; stopClock();
+  // Record the hand-in on the device BEFORE going near the network. If the
+  // wifi is down, the student has still handed in — at this moment — and the
+  // page keeps trying until the server has it.
+  const submittedAt=new Date().toISOString();
+  PENDING=true; vaultWrite({submittedAt});
+
+  let r=null,d={};
+  try{
+    r=await jreq(`/api/student/runs/${PAPER.run_id}/submit`,
+                 {answers:ANSWERS, offline_at:submittedAt});
+    d=await r.json().catch(()=>({}));
+  }catch(e){ r=null; }
+  SUBMITTING=false; el('submitBtn').disabled=false;
+
+  if(r&&!r.ok&&r.status!==409){
+    PENDING=false; vaultWrite();
+    err('examErr',d.error||'تعذّر التسليم — حاول مرة أخرى');
+    paintState();
+    return;
+  }
+  if(!r){
+    // No network. The answers are on the device and the hand-in is queued;
+    // the page will send it the moment the wifi returns, even after a reload.
+    exitLock();
+    el('result').innerHTML=`<div class="big" style="font-size:30px">سُلّم اختبارك</div>
+      <div class="lead" style="margin:10px 0 0">لا يوجد اتصال الآن، وإجاباتك محفوظة على هذا الجهاز.
+        سترسل نفسها حالما تعود الشبكة — <b>لا تمسح بيانات المتصفّح</b>.</div>`;
+    PAPER=null; show('vDone'); window.scrollTo(0,0);
+    paintState();
+    return;
+  }
+  PENDING=false; vaultClear();
+  exitLock(); showResult(d);
+}
+
+function showResult(d){
+  const tool=PAPER?PAPER.tool:'';
+  if(d&&d.score!=null){
+    el('result').innerHTML=`<div class="lead" style="margin:0">درجتك في ${esc(tool)}</div>
       <div class="big">${d.score} <span style="font-size:22px;color:#8A93A3">/ ${d.max_score}</span></div>
-      <div class="band">${esc(d.band)} · ${d.percentage}%</div>`;
+      <div class="band">${esc(d.band||'')} · ${d.percentage}%</div>`;
   }else{
     el('result').innerHTML=`<div class="big" style="font-size:34px">تم التسليم ✓</div>
-      <div class="lead" style="margin:10px 0 0">${d.needs_review?'سيُصحّح معلّمك إجاباتك المكتوبة ثم تظهر درجتك.':'شكرًا — استلم معلّمك إجاباتك.'}</div>`;
+      <div class="lead" style="margin:10px 0 0">${d&&d.needs_review?'سيُصحّح معلّمك إجاباتك المكتوبة ثم تظهر درجتك.':'شكرًا — استلم معلّمك إجاباتك.'}</div>`;
   }
-  PAPER=null;show('vDone');window.scrollTo(0,0);
+  PAPER=null; stopFlusher(); show('vDone'); window.scrollTo(0,0);
 }
-window.addEventListener('beforeunload',e=>{if(PAPER&&!SUBMITTING){e.preventDefault();e.returnValue='';}});
+
+window.addEventListener('beforeunload',e=>{
+  if(PAPER&&!SUBMITTING&&!SYNCED&&navigator.onLine){e.preventDefault();e.returnValue='';}
+});
 refresh();
 </script>
 </body>

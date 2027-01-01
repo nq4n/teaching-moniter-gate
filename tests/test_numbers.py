@@ -121,7 +121,7 @@ print(" score rows:", raw["count"])
 section("the pre-filled marks template round-trips")
 tpl = openpyxl.load_workbook(io.BytesIO(
     t.get(f"/api/sections/{sec['id']}/tools/{activity['id']}/scores-template.xlsx").data))
-assert [c.value for c in tpl.active[1]] == ["م", "رقم الطالب", "الاسم", "الدرجة"]
+assert [c.value for c in tpl.active[1]] == ["م", "معرّف الطالب", "الاسم", "الدرجة"]
 d = ok(upload(t, SC, tpl, "tpl.xlsx", commit=1), "tpl")
 assert d["unmatched_count"] == 0
 print(f" re-upload saved {d['saved']} · unmatched {d['unmatched_count']}")

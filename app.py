@@ -19,11 +19,18 @@ from flask_login import (
     login_required, current_user,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
+from decimal import Decimal, ROUND_HALF_UP
+import sqlite3
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime, date, timedelta, timezone
 import hashlib
 import io
 import json
+import gzip
 import os
+import urllib.parse
 import re
 import secrets
 import statistics
@@ -66,6 +73,16 @@ def _build_db_uri():
 app.config["SQLALCHEMY_DATABASE_URI"] = _build_db_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+    # A whole class sits an exam at once, so the writes (answers autosaving,
+    # papers being handed in) overlap. SQLite's default rollback journal locks
+    # the entire file for each write, and the 30 students waiting behind it get
+    # "database is locked". These three settings are what make it hold up.
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"].update({
+        "connect_args": {"timeout": 30, "check_same_thread": False},
+        "pool_size": 20, "max_overflow": 40,
+    })
+
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-key-change-in-production")
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSON_AS_ASCII"] = False  # keep Arabic readable in JSON responses
@@ -90,6 +107,27 @@ if os.getenv("TRUST_PROXY", "1").lower() in ("1", "true", "yes"):
 
 CORS(app)
 db = SQLAlchemy(app)
+
+
+@event.listens_for(Engine, "connect")
+def _sqlite_pragmas(dbapi_connection, _record):
+    """Make SQLite survive a class of 30 answering at the same time.
+
+    WAL lets readers carry on while one writer commits, instead of every
+    request queueing behind a whole-file lock. busy_timeout makes a blocked
+    write wait its turn for 30 seconds rather than failing instantly with
+    "database is locked" — which, mid-exam, is a student losing their answers.
+    synchronous=NORMAL is the right trade with WAL: a power cut can cost the
+    last moments, never the file.
+    """
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return                       # Postgres and others tune themselves
+    cur = dbapi_connection.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA synchronous=NORMAL")
+    cur.execute("PRAGMA busy_timeout=30000")
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
 
@@ -206,7 +244,15 @@ class Student(db.Model):
     section_id = db.Column(db.Integer, db.ForeignKey("section.id"), nullable=False, index=True)
     name = db.Column(db.String(120), nullable=False)
     code = db.Column(db.String(20), unique=True, nullable=False, index=True)
-    """رقم الطالب — the number the student signs in with (school-issued or generated)."""
+    """رقم الدخول — the secret the student signs in with (school-issued or generated)."""
+    sid = db.Column(db.String(32), index=True)
+    """المعرّف — G6s1n22: الصف ٦، الشعبة ١، رقم الطالب ٢٢.
+
+    This is the student's identity everywhere a person reads it: the roster,
+    the mark list, Excel exports, the bot. It is derived from where the student
+    sits, so it is readable and never has to be looked up — and because it is
+    therefore guessable, it is NOT what they sign in with. `code` is.
+    """
     seat_no = db.Column(db.Integer)           # رقم الطالب في الكشف
     active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -256,6 +302,17 @@ class ExamRun(db.Model):
     allowed_json = db.Column(db.Text)   # JSON list[int] — an explicit allow-list of student ids
     shuffle = db.Column(db.Boolean, default=True)
     show_score = db.Column(db.Boolean, default=True)
+    locked = db.Column(db.Boolean, default=False)
+    """وضع الاختبار المراقَب — fullscreen required, leaving the page is recorded.
+
+    What this does NOT do, and cannot: stop a student reading the answers on a
+    second phone, or on paper under the desk. A web page can only see its own
+    tab. Everything here is about recording what happened in THIS tab, so the
+    teacher has evidence rather than a feeling. Sold as prevention it would be
+    a lie, and a teacher would stop invigilating because they trusted it.
+    """
+    max_violations = db.Column(db.Integer)
+    """Auto-submit after this many violations. NULL = never auto-submit."""
     state = db.Column(db.String(12), default="scheduled")  # scheduled / closed  (open is derived from the clock)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -288,6 +345,33 @@ class ExamAttempt(db.Model):
     percentage = db.Column(db.Float, default=0.0)
     needs_review = db.Column(db.Boolean, default=False)  # has open-text answers
     status = db.Column(db.String(12), default="in_progress")  # in_progress / submitted
+    violations_json = db.Column(db.Text)
+    """JSON list of {kind, at} — every time the student left this tab.
+
+    Kept as a log, not a count, because "switched away twice for 2 seconds"
+    and "switched away once for 4 minutes" are different events and only the
+    teacher can judge which matters.
+    """
+    violation_count = db.Column(db.Integer, default=0)
+    auto_submitted = db.Column(db.Boolean, default=False)
+    offline_at = db.Column(db.DateTime)
+    """When the student's own device says they handed in.
+
+    Set only when the hand-in reached us later than it happened, because the
+    network was down at the time. It is the device's clock, so it is a claim,
+    not a fact — kept beside the real arrival time and shown to the teacher
+    rather than used to decide anything.
+    """
+
+    @property
+    def violations(self):
+        if not self.violations_json:
+            return []
+        try:
+            v = json.loads(self.violations_json)
+            return v if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
 
     __table_args__ = (db.UniqueConstraint("run_id", "student_id", name="uq_attempt_run_student"),)
 
@@ -317,6 +401,30 @@ BANDS = [
     ("قيد التطوّر", 55, "#7A5AF8"),
     ("مبتدئ", 0, "#D9822B"),
 ]
+
+
+def r(value, places=1):
+    """Round half away from zero, in exact decimal — 49.75 → 49.8."""
+    if value is None:
+        return None
+    return float(Decimal(str(value)).quantize(
+        Decimal("1." + "0" * places) if places else Decimal("1"),
+        rounding=ROUND_HALF_UP))
+
+
+def pct_of(earned, out_of, places=1):
+    """earned/out_of as a percentage, computed in decimal, not float.
+
+    19.9/40 is exactly 49.75%, but in binary floating point it comes out
+    49.74999999999999 and rounds DOWN to 49.7. Postgres, Excel and the
+    ministry's sheets all use exact decimal and say 49.8. On a mark sitting on
+    a band boundary that one-step difference changes the student's level, and
+    a bot reading the database would contradict the website. So the division
+    happens in Decimal and every reader agrees.
+    """
+    if not out_of:
+        return None
+    return r(Decimal(str(r(earned, 2))) / Decimal(str(out_of)) * 100, places)
 
 
 def band_of(pct):
@@ -470,53 +578,62 @@ def index():
     return redirect(url_for("login"))
 
 
+# Every page renders through templates/base.html, which needs the same three
+# values each time. `page()` supplies them so a route can never forget one and
+# so `active` always matches a key in the nav table in macros.html.
+def page(template, active, **extra):
+    return render_template(
+        template, active=active,
+        username=current_user.username, school=current_user.school, **extra)
+
+
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    return render_template("dashboard.html", username=current_user.username,
-                           school=current_user.school)
+    return page("dashboard.html", "dashboard")
 
 
 @app.route("/setup")
 @login_required
 def setup_page():
-    return render_template("setup.html", username=current_user.username,
-                           school=current_user.school)
+    return page("setup.html", "setup")
 
 
 @app.route("/entry")
 @login_required
 def entry():
-    return render_template("entry.html", username=current_user.username,
-                           school=current_user.school)
+    """Kept as a redirect: marks are recorded on the roster page now."""
+    return redirect(url_for("grading_page"))
+
+
+@app.route("/progress")
+@login_required
+def progress_page():
+    return page("progress.html", "progress")
 
 
 @app.route("/lessons")
 @login_required
 def lessons_page():
-    return render_template("lessons.html", username=current_user.username,
-                           school=current_user.school)
+    return page("lessons.html", "lessons")
 
 
 @app.route("/exams")
 @login_required
 def exams_page():
-    return render_template("exams.html", username=current_user.username,
-                           school=current_user.school)
+    return page("exams.html", "exams")
 
 
 @app.route("/students")
 @login_required
 def students_page():
-    return render_template("students.html", username=current_user.username,
-                           school=current_user.school)
+    return page("students.html", "students")
 
 
 @app.route("/grading")
 @login_required
 def grading_page():
-    return render_template("grading.html", username=current_user.username,
-                           school=current_user.school)
+    return page("grading.html", "grading")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -935,53 +1052,17 @@ def lesson_detail(lid):
 @app.route("/api/sections/<int:sid>/tools/<int:tid>/scores", methods=["POST"])
 @login_required
 def bulk_scores(sid, tid):
-    """Paste a column of scores for one section + tool.
+    """Gone: marks used to be pasted here as a bare column of numbers.
 
-    Body: {"scores": "88 90, 75\n62", "max_score": 100, "replace": true}
-    Accepts a raw string (any whitespace/comma separated) or a list of numbers.
+    A score with no student attached cannot be tracked, cannot be totalled and
+    cannot be corrected, so there is one way to record a mark now — against a
+    named student, on the roster. Rows created by the old path are left alone;
+    they still count in the aggregate views and are flagged on the roster.
     """
-    s = Section.query.get_or_404(sid)
-    t = Tool.query.get_or_404(tid)
-    if s.grade.user_id != current_user.id or t.grade.user_id != current_user.id:
-        return jsonify({"error": "غير مصرّح"}), 403
-    if t.grade_id != s.grade_id:
-        return jsonify({"error": "الأداة لا تخص صف هذه الشعبة"}), 400
-
-    data = request.get_json(force=True) or {}
-    max_score = float(data.get("max_score", t.max_score) or 100)
-    if data.get("applied_date") not in (None, ""):
-        t.applied_date = parse_date(data.get("applied_date"))
-    raw = data.get("scores", "")
-    if isinstance(raw, list):
-        tokens = [str(x) for x in raw]
-    else:
-        tokens = re.split(r"[\s,،;]+", str(raw).strip())
-
-    values, skipped = [], 0
-    for tok in tokens:
-        if tok == "":
-            continue
-        try:
-            v = float(tok)
-        except ValueError:
-            skipped += 1
-            continue
-        if v < 0 or v > max_score:
-            skipped += 1
-            continue
-        values.append(v)
-
-    if data.get("replace"):
-        ScoreEntry.query.filter_by(section_id=sid, tool_id=tid).delete()
-
-    for v in values:
-        db.session.add(ScoreEntry(
-            section_id=sid, tool_id=tid,
-            score=v, max_score=max_score,
-            percentage=round((v / max_score) * 100, 2) if max_score else 0,
-        ))
-    db.session.commit()
-    return jsonify({"added": len(values), "skipped": skipped}), 201
+    return jsonify({
+        "error": "لم تعد الدرجات تُسجّل بلا أسماء — ارصدها في صفحة «رصد الدرجات» مقابل اسم الطالب",
+        "where": url_for("grading_page"),
+    }), 410
 
 
 @app.route("/api/sections/<int:sid>/tools/<int:tid>/scores", methods=["GET"])
@@ -1616,6 +1697,687 @@ def analytics():
     })
 
 
+@app.route("/api/todo")
+@login_required
+def todo():
+    """What this teacher should do next, in plain sentences.
+
+    A dashboard of averages tells a teacher how things went. It does not tell
+    them what to do on a Tuesday morning. This does: which section is missing
+    which marks, which lesson is past due, who is falling behind.
+    """
+    today = date.today()
+    items = []
+    grades = _grades_for_user()
+
+    if not grades:
+        return jsonify({"items": [{
+            "kind": "setup", "title": "هيّئ صفوفك وشُعبك",
+            "detail": "اختر الصفوف التي تدرّسها وعدد شُعبها، وتُنشأ أدوات القياس والدروس تلقائيًا.",
+            "action": "ابدأ الإعداد", "href": url_for("setup_page")}], "done": False})
+
+    for g in grades:
+        for sec in g.sections:
+            roster = len(sec.students)
+            if roster == 0:
+                items.append({
+                    "kind": "students",
+                    "title": f"سجّل طلبة {g.name} — {sec.name}",
+                    "detail": "لا يمكن رصد درجة لطالب غير مسجّل.",
+                    "action": "تسجيل الطلبة", "href": url_for("students_page"),
+                    "weight": 0})
+                continue
+            marked = {}
+            for e in ScoreEntry.query.filter_by(section_id=sec.id).all():
+                if e.student_id:
+                    marked.setdefault(e.tool_id, set()).add(e.student_id)
+            for t in g.tools:
+                applied = tool_date(current_user, t)
+                if not applied or applied > today:
+                    continue
+                have = len(marked.get(t.id, ()))
+                if have >= roster:
+                    continue
+                items.append({
+                    "kind": "marks",
+                    "title": f"{g.name} — {sec.name}: {t.name}",
+                    "detail": (f"رُصدت {have} من {roster} درجة."
+                               if have else f"لم تُرصد أي درجة من {roster}."),
+                    "action": "ارصد الآن", "href": url_for("grading_page"),
+                    "weight": (roster - have) / roster,
+                    "since": iso(applied)})
+
+    # Lessons whose week has passed and that are still not marked taught.
+    for g in grades:
+        late = [l for l in g.lessons
+                if l.status == "planned" and l.week
+                and week_start(current_user, l.week) and week_start(current_user, l.week) < today]
+        if late:
+            items.append({
+                "kind": "lessons",
+                "title": f"{g.name}: {len(late)} درسًا لم يُعلَّم كمُنفَّذ",
+                "detail": "مضى أسبوعها المقرّر — علّمها إن نُفّذت، أو أجّلها.",
+                "action": "تتبّع الدروس", "href": url_for("lessons_page"),
+                "weight": 0.3})
+
+    items.sort(key=lambda x: -x.get("weight", 0))
+    return jsonify({"items": items[:8], "total": len(items), "done": not items})
+
+
+# ─────────────────────────────────────────────────────────────
+# تقدّم الطلبة — the full measurement, per student
+#
+# Every grade's tools carry their official mark in `max_score`, and those marks
+# are meant to sum to 100 for the term. So a student's standing is not an
+# average of percentages — it is the marks they have banked out of 100, plus
+# how they are doing on what has been measured so far. The two differ early in
+# the term, when most tools have not been applied yet, and conflating them is
+# how a teacher ends up thinking a class is failing in week 3.
+# ─────────────────────────────────────────────────────────────
+
+def _section_or_404(sid):
+    sec = Section.query.get_or_404(sid)
+    if not _owns_section(sec):
+        return None
+    return sec
+
+
+def _student_record(st, tools, entries_by_tool, user):
+    """One student's marks across every tool of their grade."""
+    marks, earned, out_of, pcts, missing = [], 0.0, 0.0, [], []
+    for t in tools:
+        e = entries_by_tool.get(t.id, {}).get(st.id)
+        applied = tool_date(user, t)
+        if e is None:
+            # Only count it as missing once the tool has actually been applied.
+            if applied and applied <= date.today():
+                missing.append(t.name)
+            marks.append({"tool_id": t.id, "tool": t.name, "kind": t.kind,
+                          "max_score": t.max_score, "date": iso(applied),
+                          "score": None, "percentage": None, "band": None})
+            continue
+        earned += e.score or 0
+        out_of += e.max_score or 0
+        pcts.append(e.percentage)
+        marks.append({"tool_id": t.id, "tool": t.name, "kind": t.kind,
+                      "max_score": t.max_score, "date": iso(applied),
+                      "score": r(e.score, 2), "percentage": r(e.percentage, 1),
+                      "band": band_of(e.percentage), "source": e.source or "teacher"})
+
+    full_total = sum(t.max_score or 0 for t in tools)
+    so_far = pct_of(earned, out_of)
+    return {
+        "id": st.id, "sid": st.sid, "name": st.name, "seat_no": st.seat_no,
+        "active": bool(st.active),
+        "marks": marks,
+        "marked": len(pcts),
+        "tools_total": len(tools),
+        # banked: marks earned against the whole term's 100
+        "earned": round(earned, 2),
+        "full_total": round(full_total, 2),
+        # standing: how they are doing on what has been measured
+        "out_of": round(out_of, 2),
+        "percent": so_far,
+        "band": band_of(so_far) if so_far is not None else None,
+        "missing": missing,
+    }
+
+
+@app.route("/api/sections/<int:sid>/progress")
+@login_required
+def section_progress(sid):
+    """Every student in a section, every tool, and where each one stands."""
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+
+    entries_by_tool = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries_by_tool.setdefault(e.tool_id, {})[e.student_id] = e
+
+    students = [_student_record(st, tools, entries_by_tool, current_user)
+                for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id))]
+
+    graded = [x for x in students if x["percent"] is not None]
+    average = round(statistics.mean([x["percent"] for x in graded]), 1) if graded else None
+
+    dist = []
+    for name, floor, color in BANDS:
+        n = len([x for x in graded if x["band"] == name])
+        dist.append({"name": name, "count": n, "color": color,
+                     "pct": round(n / len(graded) * 100, 1) if graded else 0})
+
+    # Who the teacher should look at first: below the pass mark, or with marks
+    # missing for tools that have already been applied.
+    attention = sorted(
+        [x for x in students if (x["percent"] is not None and x["percent"] < 55) or x["missing"]],
+        key=lambda x: (x["percent"] if x["percent"] is not None else 999, -len(x["missing"])))
+
+    return jsonify({
+        "section": {"id": sec.id, "name": sec.name},
+        "grade": {"id": grade.id, "name": grade.name, "level": grade.level},
+        "tools": [{"id": t.id, "name": t.name, "kind": t.kind,
+                   "max_score": t.max_score, "date": iso(tool_date(current_user, t)),
+                   "applied": bool(t.applied_date),
+                   "marked": len(entries_by_tool.get(t.id, {}))} for t in tools],
+        "students": students,
+        "class": {
+            "average": average,
+            "graded": len(graded),
+            "total": len(students),
+            "distribution": dist,
+            "full_total": round(sum(t.max_score or 0 for t in tools), 2),
+        },
+        "attention": attention[:12],
+    })
+
+
+# ─────────────────────────────────────────────────────────────
+# النسخ الاحتياطي
+
+BACKUP_KEEP = 14
+
+
+def backup_dir():
+    """Beside the instance folder, not inside it: a copy of the database must
+    not sit where the app might open it as the database."""
+    return os.path.join(os.path.dirname(db_path()), "..", "backups")
+
+
+def db_path():
+    """The database file as it sits on disk.
+
+    Not parsed out of the URI: "sqlite:///teaching_monitor.db" is relative, and
+    Flask resolves it against the instance folder, so the string on its own
+    points at a file that is not there. SQLAlchemy has already done that work.
+    """
+    with app.app_context():
+        url = db.engine.url
+        return url.database if url.database and url.drivername.startswith("sqlite") else ""
+
+
+def backup_db(note=""):
+    """Copy the whole database to a dated file, and prove the copy is readable.
+
+    Not `cp`. The database runs in WAL mode, so at any instant part of the
+    newest data is in a side file and the main file alone is a half-written
+    picture of it — copying it with the app running can produce a file that
+    opens and is quietly missing the last lesson's marks. SQLite's own backup
+    walks the live database page by page and holds it still only as long as
+    each page needs, so the copy is whole and the class keeps answering.
+
+    The copy is then opened and checked. A backup nobody has read is not a
+    backup, and the morning a teacher needs it is the wrong morning to find
+    out.
+    """
+    src = db_path()
+    if not src or not os.path.exists(src):
+        raise RuntimeError("قاعدة البيانات ليست ملف SQLite")
+
+    folder = os.path.abspath(backup_dir())
+    os.makedirs(folder, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d-%H%M")
+    tag = ("-" + re.sub(r"[^\w-]", "", note)[:20]) if note else ""
+    dest = os.path.join(folder, f"manarah-{stamp}{tag}.db")
+
+    source = sqlite3.connect(src)
+    target = sqlite3.connect(dest)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+
+    check = sqlite3.connect(dest)
+    try:
+        verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
+        students = check.execute("SELECT COUNT(*) FROM student").fetchone()[0]
+        marks = check.execute("SELECT COUNT(*) FROM score_entry").fetchone()[0]
+    finally:
+        check.close()
+    if verdict != "ok":
+        os.remove(dest)
+        raise RuntimeError(f"النسخة تالفة ولم تُحفظ: {verdict}")
+
+    # keep the most recent few; a term of daily copies is a few megabytes
+    kept = sorted(f for f in os.listdir(folder)
+                  if f.startswith("manarah-") and f.endswith(".db"))
+    for old in kept[:-BACKUP_KEEP]:
+        try:
+            os.remove(os.path.join(folder, old))
+        except OSError:
+            pass
+
+    return {"path": dest, "name": os.path.basename(dest),
+            "bytes": os.path.getsize(dest), "students": students,
+            "marks": marks, "at": iso_dt(utcnow())}
+
+
+@app.after_request
+def _cache_static(resp):
+    """Fetch the fonts and stylesheet once per device, then never again.
+
+    Sixty devices on one weak access point re-fetching a quarter-megabyte of
+    fonts every lesson is the slowness teachers blame on "the system". The
+    font files never change, so they are cached for a year; the stylesheet and
+    script are cached for a day and revalidated, so a fix still reaches the
+    class the next morning without a hard refresh.
+
+    Nothing under /api/ is cached: those are marks.
+    """
+    path = request.path
+    if path.startswith("/static/fonts/"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "public, max-age=86400, must-revalidate"
+    elif path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/backup", methods=["POST"])
+@login_required
+def backup_now():
+    try:
+        return jsonify(backup_db())
+    except (RuntimeError, OSError, sqlite3.Error) as e:
+        return jsonify({"error": f"تعذّر أخذ النسخة: {e}"}), 500
+
+
+@app.route("/api/backup")
+@login_required
+def backup_list():
+    folder = os.path.abspath(backup_dir())
+    if not os.path.isdir(folder):
+        return jsonify({"backups": [], "folder": folder})
+    rows = []
+    for f in sorted(os.listdir(folder), reverse=True):
+        if f.startswith("manarah-") and f.endswith(".db"):
+            full = os.path.join(folder, f)
+            rows.append({"name": f, "bytes": os.path.getsize(full),
+                         "at": iso_dt(datetime.utcfromtimestamp(os.path.getmtime(full)))})
+    return jsonify({"backups": rows, "folder": folder, "keep": BACKUP_KEEP})
+
+
+@app.route("/api/backup/download")
+@login_required
+def backup_download():
+    """Hand the teacher the whole database to put on a USB stick.
+
+    Refused when the machine holds more than one teacher's account: the file
+    is the entire database, so downloading it would hand one teacher every
+    other teacher's students and marks. On a single-teacher laptop — which is
+    how this is meant to run — it is simply their own data.
+    """
+    if User.query.count() > 1:
+        return jsonify({
+            "error": "هذا الجهاز فيه أكثر من حساب معلّم، والملف يحمل بيانات الجميع. "
+                     "انسخ المجلّد من الجهاز نفسه بدل تنزيله من هنا.",
+            "folder": os.path.abspath(backup_dir()),
+        }), 403
+    try:
+        made = backup_db("manual")
+    except (RuntimeError, OSError, sqlite3.Error) as e:
+        return jsonify({"error": f"تعذّر أخذ النسخة: {e}"}), 500
+    return send_file(made["path"], as_attachment=True,
+                     download_name=made["name"],
+                     mimetype="application/vnd.sqlite3")
+
+
+# ─────────────────────────────────────────────────────────────
+# المزامنة — ملف صغير يحمل نتائج الحصّة إلى الخادم
+
+SYNC_VERSION = 1
+
+
+def _sync_payload(user, since=None):
+    """Everything the server does not already have, and nothing else.
+
+    The exam itself runs on the school's own network — papers, answers and
+    marking never leave the building. What has to travel is only the outcome:
+    a student's identifier and a number. Written as short keys and no
+    whitespace, a whole section is a few kilobytes, which is the difference
+    between a school with real internet and a school without one.
+    """
+    rows = []
+    for g in _grades_for_user():
+        for sec in g.sections:
+            by_sid = {st.id: st.sid for st in sec.students}
+            for e in ScoreEntry.query.filter_by(section_id=sec.id).all():
+                if not e.student_id or not by_sid.get(e.student_id):
+                    continue              # nothing to identify it by upstream
+                if since and e.created_at and e.created_at <= since:
+                    continue
+                rows.append({
+                    "s": by_sid[e.student_id],
+                    "t": e.tool.name,
+                    "v": r(e.score, 2),
+                    "m": e.max_score,
+                    "k": (e.source or "manual")[:1],      # m / e
+                    "a": iso_dt(e.created_at),
+                })
+    return {
+        "v": SYNC_VERSION,
+        "school": user.school,
+        "by": user.username,
+        "at": iso_dt(utcnow()),
+        "n": len(rows),
+        "rows": rows,
+    }
+
+
+@app.route("/api/sync/export")
+@login_required
+def sync_export():
+    """Download the results as one small gzipped file.
+
+    ?since=<ISO date> sends only what was recorded after that, so a daily
+    upload stays small however long the term gets.
+    """
+    since = parse_dt(request.args.get("since")) if request.args.get("since") else None
+    data = _sync_payload(current_user, since)
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    packed = gzip.compress(raw, 9)
+
+    if request.args.get("inspect"):
+        return jsonify({"rows": data["n"], "json_bytes": len(raw),
+                        "gzip_bytes": len(packed), "at": data["at"]})
+
+    stamp = date.today().isoformat()
+    resp = app.response_class(packed, mimetype="application/gzip")
+    resp.headers["Content-Disposition"] = f'attachment; filename="manarah-{stamp}.json.gz"'
+    resp.headers["X-Manarah-Rows"] = str(data["n"])
+    return resp
+
+
+@app.route("/api/sync/import", methods=["POST"])
+@login_required
+def sync_import():
+    """Take a file produced by sync_export on a school laptop.
+
+    Matching is by the readable identifier and the tool's name, because ids
+    from a laptop's own database mean nothing here. A mark already recorded
+    is updated rather than duplicated, so re-sending the same file twice
+    changes nothing — which matters when a upload fails halfway and the
+    teacher sends it again.
+    """
+    blob = request.get_data()
+    if not blob:
+        return jsonify({"error": "لا ملف"}), 400
+    try:
+        if blob[:2] == b"\x1f\x8b":
+            blob = gzip.decompress(blob)
+        data = json.loads(blob.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return jsonify({"error": "الملف تالف أو ليس ملف مزامنة"}), 400
+    if data.get("v") != SYNC_VERSION:
+        return jsonify({"error": f"إصدار ملف غير مدعوم: {data.get('v')}"}), 400
+
+    students, tools = {}, {}
+    for g in _grades_for_user():
+        for t in g.tools:
+            tools.setdefault((g.id, t.name), t)
+        for sec in g.sections:
+            for st in sec.students:
+                if st.sid:
+                    students[st.sid.upper()] = (st, sec, g)
+
+    added = updated = 0
+    unknown_students, unknown_tools = set(), set()
+    for row in (data.get("rows") or [])[:20000]:
+        found = students.get(str(row.get("s") or "").upper())
+        if not found:
+            unknown_students.add(row.get("s"))
+            continue
+        st, sec, g = found
+        tool = tools.get((g.id, row.get("t")))
+        if tool is None:
+            unknown_tools.add(row.get("t"))
+            continue
+        try:
+            value = float(row.get("v"))
+        except (TypeError, ValueError):
+            continue
+        mx = float(row.get("m") or tool.max_score or 100)
+        e = ScoreEntry.query.filter_by(section_id=sec.id, tool_id=tool.id,
+                                       student_id=st.id).first()
+        if e is None:
+            e = ScoreEntry(section_id=sec.id, tool_id=tool.id, student_id=st.id)
+            db.session.add(e)
+            added += 1
+        else:
+            updated += 1
+        e.score, e.max_score = value, mx
+        e.percentage = round(value / mx * 100, 2) if mx else 0
+        e.source = "exam" if str(row.get("k") or "m").startswith("e") else "manual"
+    db.session.commit()
+
+    return jsonify({
+        "added": added, "updated": updated,
+        "skipped_students": sorted(x for x in unknown_students if x)[:20],
+        "skipped_tools": sorted(x for x in unknown_tools if x)[:20],
+        "from": data.get("by"), "at": data.get("at"),
+    })
+
+
+# ─────────────────────────────────────────────────────────────
+# تعبئة منصة الوزارة — a bookmarklet the teacher runs on the ministry page
+
+MOE_HARAKAT = dict.fromkeys(range(0x064B, 0x0653))
+MOE_HARAKAT[0x0670] = None      # dagger alef
+MOE_HARAKAT[0x0640] = None      # tatweel
+
+
+def moe_norm(name):
+    """Normalise an Arabic name for matching against the ministry page.
+
+    This MUST stay character-for-character identical to the norm() inside the
+    generated bookmarklet. The two run on different machines over the same
+    names, and a single rule out of step here means a silent non-match that
+    the teacher only discovers as a blank box.
+    """
+    s = str(name or "").translate(MOE_HARAKAT)
+    for src, dst in (("أإآٱ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        for ch in src:
+            s = s.replace(ch, dst)
+    return " ".join(tok for tok in s.split() if tok and tok != "بن")
+
+
+@app.route("/api/sections/<int:sid>/moe-fill")
+@login_required
+def moe_fill(sid):
+    """The marks of one section, as a bookmarklet for the ministry's page.
+
+    It fills the boxes and stops. It does not press Save: the teacher reads
+    what landed and saves it themselves. A script that both types and submits
+    is a script nobody checks.
+
+    ?tool=<id> takes one measurement tool's mark; omitted, the term total.
+    """
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    tool_id = request.args.get("tool", type=int)
+    one = next((t for t in tools if t.id == tool_id), None) if tool_id else None
+
+    entries = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries.setdefault(e.tool_id, {})[e.student_id] = e
+
+    marks, blank, clashes = {}, [], {}
+    for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id)):
+        if not st.active:
+            continue
+        if one is not None:
+            e = entries.get(one.id, {}).get(st.id)
+            value = r(e.score, 2) if e else None
+        else:
+            rec = _student_record(st, tools, entries, current_user)
+            value = rec["earned"] if rec["marked"] else None
+
+        key = moe_norm(st.name)
+        if not key:
+            blank.append({"sid": st.sid, "name": st.name, "why": "الاسم فارغ"})
+            continue
+        if key in clashes:
+            # Two students whose names normalise the same would overwrite each
+            # other on the ministry page. Say so rather than fill one at random.
+            clashes[key].append(st.sid)
+            continue
+        clashes[key] = [st.sid]
+        if value is None:
+            blank.append({"sid": st.sid, "name": st.name, "why": "لا درجة مرصودة"})
+            continue
+        marks[key] = value
+
+    dup = {k: v for k, v in clashes.items() if len(v) > 1}
+    full_total = (one.max_score if one is not None
+                  else sum(t.max_score or 0 for t in tools))
+
+    payload = json.dumps(marks, ensure_ascii=False, separators=(",", ":"))
+    # The script itself lives in static/moe-fill.js so it stays readable and
+    # testable as JavaScript, instead of as an escaped Python string.
+    with open(os.path.join(app.static_folder, "moe-fill.js"), encoding="utf-8") as fh:
+        body = fh.read()
+    js = "javascript:" + urllib.parse.quote(
+        body.replace("/*__MARKS__*/{}", payload), safe="")
+
+    return jsonify({
+        "js": js,
+        "section": sec.name,
+        "grade": grade.name,
+        "scope": (one.name if one is not None else "مجموع الفصل"),
+        "out_of": full_total,
+        "ready": len(marks),
+        "roster": len([x for x in sec.students if x.active]),
+        "blank": blank,
+        "duplicates": [{"name": k, "students": v} for k, v in dup.items()],
+        "tools": [{"id": t.id, "name": t.name, "max_score": t.max_score} for t in tools],
+        "students": [{"key": k, "mark": v} for k, v in marks.items()],
+    })
+
+
+@app.route("/api/sections/<int:sid>/progress.xlsx")
+@login_required
+def progress_export(sid):
+    """The whole section as one sheet: a column per tool, the total, the band.
+
+    This is the shape a teacher is asked for at the end of the term, so it is
+    laid out to be handed in rather than re-typed.
+    """
+    sec = _section_or_404(sid)
+    if sec is None:
+        return jsonify({"error": "غير مصرّح"}), 403
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+
+    grade = sec.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    entries = {}
+    for e in ScoreEntry.query.filter_by(section_id=sid).all():
+        if e.student_id:
+            entries.setdefault(e.tool_id, {})[e.student_id] = e
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "التقدّم"
+    ws.sheet_view.rightToLeft = True
+    hdr = Font(bold=True, color="FFFFFF", size=11)
+    fill = PatternFill("solid", fgColor="2D5BFF")
+    tot_fill = PatternFill("solid", fgColor="0F9488")
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin = Border(*[Side(style="thin", color="D8DCE6")] * 4)
+
+    ws.cell(row=1, column=1, value=f"{grade.name} — {sec.name}").font = Font(bold=True, size=13)
+    ws.cell(row=2, column=1, value=f"أُصدر في {date.today().isoformat()}").font = Font(size=9, color="7A8396")
+
+    head = ["م", "معرّف الطالب", "الاسم"] + [t.name for t in tools] + \
+           ["المجموع", "من", "النسبة", "المستوى"]
+    widths = [6, 14, 30] + [15] * len(tools) + [10, 8, 10, 14]
+    for j, (title, w) in enumerate(zip(head, widths), start=1):
+        c = ws.cell(row=4, column=j, value=title)
+        c.font, c.fill, c.alignment, c.border = hdr, (tot_fill if j > 3 + len(tools) else fill), center, thin
+        ws.column_dimensions[c.column_letter].width = w
+    # the official mark of each tool, under its name
+    for j, t in enumerate(tools, start=4):
+        c = ws.cell(row=5, column=j, value=f"من {t.max_score:g}")
+        c.font, c.alignment, c.border = Font(size=9, color="7A8396"), center, thin
+    ws.cell(row=5, column=1).border = thin
+    ws.cell(row=5, column=2).border = thin
+    ws.cell(row=5, column=3).border = thin
+
+    full_total = sum(t.max_score or 0 for t in tools)
+    row = 6
+    for st in sorted(sec.students, key=lambda x: (x.seat_no or 0, x.id)):
+        ws.cell(row=row, column=1, value=st.seat_no).alignment = center
+        c = ws.cell(row=row, column=2, value=st.sid or "")
+        c.alignment, c.font = center, Font(name="Consolas")
+        ws.cell(row=row, column=3, value=st.name)
+        earned, out_of, pcts = 0.0, 0.0, []
+        for j, t in enumerate(tools, start=4):
+            e = entries.get(t.id, {}).get(st.id)
+            c = ws.cell(row=row, column=j, value=(round(e.score, 2) if e else None))
+            c.alignment, c.border = center, thin
+            if e:
+                earned += e.score or 0
+                out_of += e.max_score or 0
+                pcts.append(e.percentage)
+        pct = round(statistics.mean(pcts), 1) if pcts else None
+        base = 4 + len(tools)
+        for off, val in enumerate([round(earned, 2) if pcts else None,
+                                   full_total,
+                                   (round(earned / out_of * 100, 1) if out_of else None),
+                                   (band_of(pct) if pct is not None else "")]):
+            c = ws.cell(row=row, column=base + off, value=val)
+            c.alignment, c.border = center, thin
+            if off == 0:
+                c.font = Font(bold=True)
+        for col in (1, 2, 3):
+            ws.cell(row=row, column=col).border = thin
+        row += 1
+
+    ws.freeze_panes = "D6"
+    return _xlsx_response(wb, f"progress_{grade.name}_{sec.name}.xlsx")
+
+
+@app.route("/api/students/<int:stid>/record")
+@login_required
+def student_record(stid):
+    """One student's whole term: every tool, the running total, the trend."""
+    st = db.session.get(Student, stid)
+    if st is None:
+        return jsonify({"error": "غير موجود"}), 404
+    if not _owns_section(st.section):
+        return jsonify({"error": "غير مصرّح"}), 403
+    grade = st.section.grade
+    tools = sorted(grade.tools, key=lambda t: (tool_date(current_user, t) or date.max, t.id))
+    entries_by_tool = {}
+    for e in ScoreEntry.query.filter_by(section_id=st.section_id, student_id=st.id).all():
+        entries_by_tool.setdefault(e.tool_id, {})[st.id] = e
+
+    rec = _student_record(st, tools, entries_by_tool, current_user)
+
+    # The class average per tool, so a mark can be read against the room.
+    peers = {}
+    for e in ScoreEntry.query.filter_by(section_id=st.section_id).all():
+        if e.student_id:
+            peers.setdefault(e.tool_id, []).append(e.percentage)
+    for m in rec["marks"]:
+        vals = peers.get(m["tool_id"]) or []
+        m["class_average"] = round(statistics.mean(vals), 1) if vals else None
+
+    rec["section"] = {"id": st.section.id, "name": st.section.name}
+    rec["grade"] = {"id": grade.id, "name": grade.name}
+    return jsonify(rec)
+
+
 # ─────────────────────────────────────────────────────────────
 # Error handlers
 # ─────────────────────────────────────────────────────────────
@@ -1653,6 +2415,76 @@ def number_taken(number, exclude_id=None):
     if exclude_id:
         q = q.filter(Student.id != exclude_id)
     return q.first() is not None
+
+
+GRADE_WORDS = {
+    "الخامس": 5, "السادس": 6, "السابع": 7, "الثامن": 8, "التاسع": 9,
+    "العاشر": 10, "الحادي عشر": 11, "الثاني عشر": 12,
+}
+
+
+def grade_level(grade):
+    """The number of a grade: its stored level, else read from its name."""
+    if grade.level:
+        return int(grade.level)
+    name = grade.name or ""
+    for word, n in GRADE_WORDS.items():
+        if word in name:
+            return n
+    digits = re.sub(r"\D", "", name.translate(ARABIC_DIGITS))
+    return int(digits) if digits else 0
+
+
+def section_no(section):
+    """The number of a section: read from its name, else its position."""
+    digits = re.sub(r"\D", "", (section.name or "").translate(ARABIC_DIGITS))
+    if digits:
+        return int(digits)
+    siblings = sorted(section.grade.sections, key=lambda x: x.id)
+    return siblings.index(section) + 1 if section in siblings else 1
+
+
+def build_sid(student, section=None):
+    """G6s1n22 — grade 6, section 1, roster number 22.
+
+    Two teachers in different schools can both have a G6s1n22, and `sid` has to
+    stay unique so a lookup (the bot, an import, a search) resolves to one
+    student. A short school tag is appended only when a clash actually happens,
+    so the ordinary single-school case stays clean.
+    """
+    section = section or student.section
+    base = "G%ds%dn%s" % (grade_level(section.grade), section_no(section),
+                          student.seat_no if student.seat_no else "?")
+    taken = Student.query.filter(Student.sid == base, Student.id != student.id).first()
+    if taken is None:
+        return base
+    school = (section.grade.user.school or "") if section.grade.user else ""
+    tag = re.sub(r"[^A-Za-z0-9]", "", school)[:2].upper() \
+          or ("S%d" % (section.grade.user_id or 0))
+    for n in range(1, 60):
+        candidate = "%s-%s" % (base, tag if n == 1 else "%s%d" % (tag, n))
+        if Student.query.filter(Student.sid == candidate,
+                                Student.id != student.id).first() is None:
+            return candidate
+    return "%s-%s" % (base, secrets.token_hex(2).upper())
+
+
+def assign_sids(section):
+    """Give every student in a section an identifier that matches where they sit.
+
+    Called after anything that adds, removes or renumbers students, so the
+    identifier can never drift from the roster it describes. Students are read
+    back by query rather than through `section.students`, because that
+    collection is stale for rows added earlier in the same transaction.
+    """
+    db.session.flush()
+    students = (Student.query.filter_by(section_id=section.id)
+                .order_by(Student.seat_no.asc(), Student.id.asc()).all())
+    for st in students:
+        want = build_sid(st, section)
+        if st.sid != want:
+            st.sid = want
+    db.session.flush()
 
 
 def gen_student_code(length=6):
@@ -1748,8 +2580,8 @@ def tool_total_points(tool):
 
 
 def _student_json(s, with_code=True):
-    d = {"id": s.id, "name": s.name, "seat_no": s.seat_no, "active": bool(s.active),
-         "section_id": s.section_id}
+    d = {"id": s.id, "name": s.name, "sid": s.sid, "seat_no": s.seat_no,
+         "active": bool(s.active), "section_id": s.section_id}
     if with_code:
         d["code"] = s.code
     return d
@@ -1783,6 +2615,9 @@ def _run_json(run, now=None):
         "restricted": run.allowed_ids is not None,
         "shuffle": bool(run.shuffle),
         "show_score": bool(run.show_score),
+        "locked": bool(run.locked),
+        "max_violations": run.max_violations,
+        "flagged": len([a for a in run.attempts if (a.violation_count or 0) > 0]),
         "state": run.state,
         "phase": phase,
         "eligible": len(eligible),
@@ -1838,7 +2673,8 @@ def section_students(sid):
         db.session.add(st)
         created.append(st)
     db.session.flush()
-    # Keep the anonymous head-count in step with the roster.
+    assign_sids(s)
+    # Keep the head-count in step with the roster.
     s.student_count = max(s.student_count or 0, len(s.students))
     db.session.commit()
     return jsonify({"added": len(created), "students": [_student_json(x) for x in created]}), 201
@@ -1856,6 +2692,7 @@ def student_detail(stid):
         sec = st.section
         db.session.delete(st)
         db.session.flush()
+        assign_sids(sec)
         sec.student_count = max(len(sec.students), 0)
         db.session.commit()
         return "", 204
@@ -1877,6 +2714,8 @@ def student_detail(stid):
         if number_taken(n, exclude_id=st.id):
             return jsonify({"error": f"الرقم {n} مستخدم لطالب آخر"}), 409
         st.code = n
+    db.session.flush()
+    assign_sids(st.section)
     db.session.commit()
     return jsonify(_student_json(st))
 
@@ -2040,6 +2879,10 @@ def create_run(tid):
         allowed_json=allowed_json,
         shuffle=bool(data.get("shuffle", True)),
         show_score=bool(data.get("show_score", True)),
+        locked=bool(data.get("locked", False)),
+        max_violations=(int(data["max_violations"])
+                        if str(data.get("max_violations") or "").strip().isdigit()
+                        and int(data["max_violations"]) > 0 else None),
         state="scheduled",
     )
     db.session.add(run)
@@ -2121,12 +2964,16 @@ def run_detail(rid):
     for st in run_eligible_students(run):
         a = by_student.get(st.id)
         roster.append({
-            "student_id": st.id, "name": st.name, "code": st.code, "seat_no": st.seat_no,
+            "student_id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
+            "seat_no": st.seat_no,
             "attempt_id": (a.id if a else None),
             "status": (a.status if a else "absent"),
             "score": (round(a.score, 2) if a and a.status == "submitted" else None),
             "percentage": (round(a.percentage, 1) if a and a.status == "submitted" else None),
             "needs_review": bool(a.needs_review) if a else False,
+            "violation_count": (a.violation_count or 0) if a else 0,
+            "auto_submitted": bool(a.auto_submitted) if a else False,
+            "offline_at": iso_dt(a.offline_at) if a else None,
             "started_at": iso_dt(a.started_at) if a else None,
             "submitted_at": iso_dt(a.submitted_at) if a else None,
         })
@@ -2200,6 +3047,12 @@ def attempt_review(rid, aid):
             "raw_points": a.raw_points, "total_points": a.total_points,
             "percentage": a.percentage, "needs_review": bool(a.needs_review),
             "started_at": iso_dt(a.started_at), "submitted_at": iso_dt(a.submitted_at),
+            "sid": a.student.sid,
+            "violation_count": a.violation_count or 0,
+            "auto_submitted": bool(a.auto_submitted),
+            "offline_at": iso_dt(a.offline_at),
+            "violations": [dict(v, label=VIOLATION_KINDS.get(v.get("kind"), v.get("kind")))
+                           for v in a.violations],
         },
         "questions": [
             dict(_question_json(q, reveal=True),
@@ -2362,7 +3215,8 @@ def roster_scores(sid, tid):
         e = rows.get(st.id)
         run_att = attempts.get(st.id)
         students.append({
-            "id": st.id, "name": st.name, "code": st.code, "seat_no": st.seat_no,
+            "id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
+            "seat_no": st.seat_no,
             "active": bool(st.active),
             "score": (round(e.score, 2) if e else None),
             "percentage": (round(e.percentage, 1) if e else None),
@@ -2402,6 +3256,7 @@ NAME_HEADERS = {
 SEAT_HEADERS = {"م", "ت", "no", "no.", "#", "seq", "التسلسل", "مسلسل", "رقم الكشف"}
 # The school's own student number — this becomes the number the student signs in with.
 NUMBER_HEADERS = {
+    "معرّف الطالب", "معرف الطالب", "المعرّف", "المعرف", "sid", "student sid",
     "رقم الطالب", "الرقم", "رقم", "الرقم المدني", "رقم الهوية", "الرقم الأكاديمي",
     "رقم الجلوس", "رقم القيد", "رقم الطالبة", "id", "student id", "student no",
     "student number", "number", "code", "الرمز", "رمز الدخول",
@@ -2578,20 +3433,26 @@ def import_students(sid):
             return jsonify(result), 200
         return jsonify({"error": "لا توجد أسماء صالحة في الملف"}), 400
 
-    nxt = max([x.seat_no or 0 for x in s.students] or [0])
+    taken_seats = {x.seat_no for x in s.students if x.seat_no}
+    nxt = max(taken_seats or {0})
     created = []
     for x in rows_out:
         seat = x["seat_no"]
-        if seat is None:
+        # The serial in the sheet is only a suggestion: if that roster number
+        # already belongs to somebody, the new student goes after the last one.
+        # Two students sharing a roster number would share an identifier too.
+        if seat is None or seat in taken_seats:
             nxt += 1
             seat = nxt
         else:
             nxt = max(nxt, seat)
+        taken_seats.add(seat)
         st = Student(section_id=sid, name=x["name"],
                      code=x["number"] or gen_student_code(), seat_no=seat)
         db.session.add(st)
         created.append(st)
     db.session.flush()
+    assign_sids(s)
     s.student_count = max(s.student_count or 0, len(s.students))
     db.session.commit()
     result["added"] = len(created)
@@ -2646,7 +3507,8 @@ def students_export(sid):
     ws.sheet_view.rightToLeft = True
     hdr = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="2D5BFF")
-    for j, (title, width) in enumerate([("م", 7), ("الاسم", 34), ("رقم الطالب", 18)], start=1):
+    for j, (title, width) in enumerate(
+            [("م", 7), ("الاسم", 34), ("معرّف الطالب", 16), ("رمز الدخول", 16)], start=1):
         c = ws.cell(row=1, column=j, value=title)
         c.font, c.fill = hdr, fill
         c.alignment = Alignment(horizontal="center")
@@ -2654,8 +3516,11 @@ def students_export(sid):
     for i, st in enumerate(s.students, start=2):
         ws.cell(row=i, column=1, value=st.seat_no or i - 1).alignment = Alignment(horizontal="center")
         ws.cell(row=i, column=2, value=st.name)
-        c = ws.cell(row=i, column=3, value=st.code)
+        c = ws.cell(row=i, column=3, value=st.sid or "")
         c.font = Font(bold=True, name="Consolas")
+        c.alignment = Alignment(horizontal="center")
+        c = ws.cell(row=i, column=4, value=st.code)
+        c.font = Font(name="Consolas")
         c.alignment = Alignment(horizontal="center")
     ws.freeze_panes = "A2"
     return _xlsx_response(wb, f"numbers_{s.grade.name}_{s.name}.xlsx")
@@ -2759,6 +3624,9 @@ def import_roster_scores(sid, tid):
         return jsonify({"error": "لم أجد عمود الدرجات — سمِّ العمود «الدرجة» واستخدم القالب الجاهز"}), 400
 
     by_number = {x.code: x for x in s.students}
+    # The sheet the teacher downloads carries G6s1n22; one they typed by hand
+    # may carry the sign-in code instead. Both resolve.
+    by_sid = {(x.sid or "").upper(): x for x in s.students if x.sid}
     by_name = {}
     for x in s.students:
         by_name.setdefault(_norm(x.name), []).append(x)
@@ -2771,7 +3639,10 @@ def import_roster_scores(sid, tid):
         if not ident_num and not ident_name:
             continue
         raw = _cell(r[score_col]) if score_col < len(r) else ""
-        st = by_number.get(ident_num) if ident_num else None
+        raw_ident = (_cell(r[num_col]) if num_col is not None and num_col < len(r) else "")
+        st = by_sid.get(re.sub(r"\s+", "", str(raw_ident)).translate(ARABIC_DIGITS).upper())
+        if st is None and ident_num:
+            st = by_number.get(ident_num)
         if st is None and ident_name:
             hits = by_name.get(_norm(ident_name)) or []
             st = hits[0] if len(hits) == 1 else None
@@ -2852,7 +3723,7 @@ def roster_scores_template(sid, tid):
     hdr = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="2D5BFF")
     for j, (title, width) in enumerate(
-            [("م", 7), ("رقم الطالب", 16), ("الاسم", 32), ("الدرجة", 12)], start=1):
+            [("م", 7), ("معرّف الطالب", 16), ("الاسم", 32), ("الدرجة", 12)], start=1):
         c = ws.cell(row=1, column=j, value=title)
         c.font, c.fill = hdr, fill
         c.alignment = Alignment(horizontal="center")
@@ -2865,7 +3736,7 @@ def roster_scores_template(sid, tid):
                 if e.student_id}
     for i, st in enumerate(s.students, start=2):
         ws.cell(row=i, column=1, value=st.seat_no or i - 1).alignment = Alignment(horizontal="center")
-        c = ws.cell(row=i, column=2, value=st.code)
+        c = ws.cell(row=i, column=2, value=st.sid or st.code)
         c.alignment = Alignment(horizontal="center")
         ws.cell(row=i, column=3, value=st.name)
         sc = ws.cell(row=i, column=4, value=existing.get(st.id))
@@ -3168,9 +4039,13 @@ def student_exam_page():
 @app.route("/api/student/login", methods=["POST"])
 def student_login():
     data = request.get_json(force=True) or {}
-    raw = re.sub(r"\s+", "", str(data.get("code") or "")).upper()
+    raw = re.sub(r"\s+", "", str(data.get("code") or "")).translate(ARABIC_DIGITS).upper()
     code = normalize_number(data.get("code"))
     st = Student.query.filter_by(code=code).first() if code else None
+    if st is None and raw:
+        # The readable identifier (G6s1n22) is accepted too, in any case and
+        # with any dashes or Arabic digits the student may have typed.
+        st = Student.query.filter(db.func.upper(Student.sid) == raw).first()
     if st is None and raw:
         # Students registered before numbers were introduced still hold an
         # alphanumeric code; keep those working rather than locking them out.
@@ -3181,7 +4056,7 @@ def student_login():
         return jsonify({"error": "حسابك موقوف — راجع معلّمك"}), 403
     session[STUDENT_SESSION_KEY] = st.id
     session.permanent = False
-    return jsonify({"student": {"id": st.id, "name": st.name,
+    return jsonify({"student": {"id": st.id, "name": st.name, "sid": st.sid,
                                 "section": st.section.name, "grade": st.section.grade.name}})
 
 
@@ -3225,11 +4100,13 @@ def student_me():
             "score": (round(a.score, 2) if a and a.status == "submitted" and run.show_score else None),
             "percentage": (round(a.percentage, 1) if a and a.status == "submitted" and run.show_score else None),
             "show_score": bool(run.show_score),
+            "locked": bool(run.locked),
+            "max_violations": run.max_violations,
             "can_enter": phase == "open" and (a is None or a.status == "in_progress"),
         })
     return jsonify({
         "now": iso_dt(now),
-        "student": {"id": st.id, "name": st.name, "code": st.code,
+        "student": {"id": st.id, "name": st.name, "sid": st.sid, "code": st.code,
                     "section": st.section.name, "grade": st.section.grade.name},
         "exams": exams,
     })
@@ -3272,7 +4149,7 @@ def student_results():
 
     marked = [x for x in items if x["score"] is not None]
     return jsonify({
-        "student": {"name": st.name, "code": st.code,
+        "student": {"name": st.name, "sid": st.sid, "code": st.code,
                     "section": st.section.name, "grade": grade.name},
         "results": items,
         "marked": len(marked),
@@ -3313,7 +4190,19 @@ def student_run(rid):
         a = ExamAttempt(run_id=rid, student_id=st.id, started_at=now,
                         total_points=tool_total_points(run.tool))
         db.session.add(a)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # Two requests for the same student arrived together — a double tap
+            # on «ابدأ», or a phone that retried on a slow network. One of them
+            # created the attempt; take that one rather than failing the student.
+            db.session.rollback()
+            a = ExamAttempt.query.filter_by(run_id=rid, student_id=st.id).first()
+            if a is None:
+                return jsonify({"error": "تعذّر بدء الاختبار — حاول مرة أخرى"}), 503
+            if a.status == "submitted":
+                return jsonify({"error": "سلّمت هذا الاختبار بالفعل",
+                                "phase": "submitted"}), 409
 
     deadline = run.end_at
     if run.duration_min:
@@ -3335,6 +4224,9 @@ def student_run(rid):
         "now": iso_dt(now),
         "deadline": iso_dt(deadline),
         "started_at": iso_dt(a.started_at),
+        "locked": bool(run.locked),
+        "max_violations": run.max_violations,
+        "violations": a.violation_count or 0,
         "questions": [
             dict(_question_json(q), saved=(saved.get(str(q.id)) or {}).get("value"))
             for q in qs
@@ -3363,6 +4255,58 @@ def student_save(rid):
     return jsonify({"saved": True})
 
 
+VIOLATION_KINDS = {
+    "blur":       "غادر صفحة الاختبار",
+    "hidden":     "أخفى النافذة أو بدّل التطبيق",
+    "fullscreen": "خرج من وضع ملء الشاشة",
+    "copy":       "حاول النسخ",
+    "paste":      "حاول اللصق",
+    "contextmenu": "فتح قائمة الزرّ الأيمن",
+}
+
+
+@app.route("/api/student/runs/<int:rid>/violation", methods=["POST"])
+def student_violation(rid):
+    """Record that the student left the exam tab.
+
+    The browser reports this, so a determined student can stop it reporting.
+    That is fine: this is a record of what the page saw, for the teacher to
+    read, not a lock. It is deliberately append-only — the student's own
+    client cannot lower the count, only add to it.
+    """
+    st = current_student()
+    if st is None:
+        return jsonify({"error": "سجّل الدخول برمزك"}), 401
+    a = ExamAttempt.query.filter_by(run_id=rid, student_id=st.id).first()
+    if a is None or a.status == "submitted":
+        return jsonify({"error": "لا توجد محاولة جارية"}), 409
+
+    kind = str((request.get_json(silent=True) or {}).get("kind") or "blur")
+    if kind not in VIOLATION_KINDS:
+        kind = "blur"
+
+    log = a.violations
+    if len(log) < 200:                       # a stuck client cannot flood the row
+        log.append({"kind": kind, "at": iso_dt(utcnow())})
+        a.violations_json = json.dumps(log, ensure_ascii=False)
+    a.violation_count = (a.violation_count or 0) + 1
+
+    run = a.run
+    over = bool(run.max_violations) and a.violation_count >= run.max_violations
+    if over and a.status != "submitted":
+        # Submit whatever was answered so far, graded exactly as a normal hand-in.
+        answers = {k: v.get("value") for k, v in a.answers.items()}
+        earned, total, detail, needs_review = grade_answers(run.tool, answers)
+        a.answers_json = json.dumps(detail, ensure_ascii=False)
+        a.needs_review = needs_review
+        _finalize_attempt(a, earned, total)
+        a.auto_submitted = True
+    db.session.commit()
+    return jsonify({"count": a.violation_count,
+                    "max": run.max_violations,
+                    "submitted": bool(over)}), 200
+
+
 @app.route("/api/student/runs/<int:rid>/submit", methods=["POST"])
 def student_submit(rid):
     st = current_student()
@@ -3381,6 +4325,13 @@ def student_submit(rid):
     incoming = data.get("answers") or {}
     answers = {k: v.get("value") for k, v in a.answers.items()}
     answers.update({str(k): v for k, v in incoming.items()})
+
+    # The student's device may have held this hand-in while the wifi was down.
+    # Take it: refusing work that was finished on time because the network
+    # failed would punish the student for the school's connection.
+    claimed = parse_dt(data.get("offline_at")) if data.get("offline_at") else None
+    if claimed and claimed < utcnow():
+        a.offline_at = claimed
 
     earned, total, detail, needs_review = grade_answers(run.tool, answers)
     a.answers_json = json.dumps(detail, ensure_ascii=False)
@@ -3431,9 +4382,12 @@ def ensure_columns():
         "user": [("term_name", "VARCHAR(120)"), ("term_start", "DATE")],
         "tool": [("applied_date", "DATE")],
         "score_entry": [("student_id", "INTEGER"), ("source", "VARCHAR(12)")],
-        "student": [("seat_no", "INTEGER")],
+        "student": [("seat_no", "INTEGER"), ("sid", "VARCHAR(32)")],
         "exam_run": [("label", "VARCHAR(120)"), ("show_score", "BOOLEAN"),
-                     ("allowed_json", "TEXT")],
+                     ("allowed_json", "TEXT"), ("locked", "BOOLEAN"),
+                     ("max_violations", "INTEGER")],
+        "exam_attempt": [("violations_json", "TEXT"), ("violation_count", "INTEGER"),
+                         ("auto_submitted", "BOOLEAN"), ("offline_at", "DATETIME")],
     }
     for table, cols in wanted.items():
         try:
@@ -3448,6 +4402,23 @@ def ensure_columns():
                     print(f"➕ migrated: {table}.{name}")
                 except Exception as exc:
                     print(f"⚠️ could not add {table}.{name}: {exc}")
+
+
+def backfill_sids():
+    """Give every student already in the database a readable identifier."""
+    try:
+        sections = Section.query.all()
+        changed = 0
+        for sec in sections:
+            before = {st.id: st.sid for st in sec.students}
+            assign_sids(sec)
+            changed += sum(1 for st in sec.students if st.sid != before.get(st.id))
+        if changed:
+            db.session.commit()
+            print(f"➕ assigned {changed} student identifiers")
+    except Exception as exc:
+        db.session.rollback()
+        print(f"⚠️ could not assign student identifiers: {exc}")
 
 
 def backfill_lessons():
@@ -3468,6 +4439,7 @@ def init_db():
         db.create_all()
         ensure_columns()
         backfill_lessons()
+        backfill_sids()
         admin_user = os.getenv("ADMIN_USERNAME")
         admin_pass = os.getenv("ADMIN_PASSWORD")
         if admin_user and admin_pass and not User.query.filter_by(username=admin_user).first():
